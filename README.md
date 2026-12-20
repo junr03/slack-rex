@@ -135,6 +135,8 @@ Open TUI sessions automatically reconnect when the daemon restarts (press `U` in
 | `e` / `d` | Edit or delete selected message |
 | `/` | Telescope **Search** (Hybrid FTS5 + Semantic vectors + Slack Remote; `in:#chan`, `from:@user`, `is:thread`, `has:file`) |
 | `A` / `Ctrl+A` | **Agent Handoff** — open interactive Claude / Codex / Agy / OpenCode in a split pane with full thread context + live draft-back |
+| `T` | **Priority Triage Queue** — Superhuman/Linear ranked review (`P0`–`P3`): `e`/`Space` done, `r` reply, `1`/`2`/`3` ack, `E` sweep bots |
+| `Z` | **Zen / Focus Mode** — pause desktop notifications & Rex pills with a timer (`30m`/`1h`/`2h`/`tomorrow`/`indefinite`) + end-of-session Triage |
 | `p` / `f` | Pop out active channel/thread to a **Tab** (`p`) or **Floating Pane** (`f`) in Rex, tmux, Zellij, Kitty, or WezTerm |
 | `,` / `S` | Open interactive **Settings** screen (notifications, copy-on-select, auto-update, cloud sync, daemon) |
 | `[` / `w` / `r` / `U` | Toggle sidebar (`[`) · Cycle workspace (`w`) · Refresh (`r`) · Live update (`U`) |
@@ -223,7 +225,11 @@ Pick your preferred CLI (`auto` / `claude` / `codex` / `agy` / `opencode`) anyti
 
 ## Security & Privacy
 
-- **Local-only credentials:** Your `xoxc-` token and `d=xoxd-` cookie are stored in **macOS Keychain** (`security` framework) and never written to plaintext config files or logs.
+- **Local-only credentials:** Your `xoxc-` token and `d=xoxd-` cookie are stored in **macOS Keychain** (`security -i` via stdin, never argv) and never silently downgraded to plaintext files. Custom `SLACK_REX_HOME` profiles use isolated Keychain service names unless `SLACK_REX_NO_KEYCHAIN=1` is explicitly set.
+- **Daemon-enforced agent safety:** The daemon exposes a restricted `agent.sock` (read-only + draft staging) used by `slack-rex mcp` by default; direct send/react/upload/config RPCs require explicit `--allow-send` or the TUI/CLI `daemon.sock`.
+- **Semantic search privacy:** `auto` semantic search only uses local **Ollama**. Cloud embedding providers (`openai`, `gemini`) never activate automatically from environment variables — they require explicit selection in Settings/config.
+- **Cloud snapshot sync:** Credentials stay in Keychain and are never synced, **but `cache-snapshot.db` stores cached Slack messages, DMs, and drafts in plaintext** in your chosen iCloud/Google Drive/custom folder.
+- **Signed updates:** `slack-rex update` verifies SHA-256 checksums and supports pinned Ed25519 signature verification (`checksums.txt.sig`) when built with `RELEASE_PUBLIC_KEY`.
 - **Direct connection:** `slack-rex` talks directly to `slack.com` over HTTPS/WSS — zero proxy servers, zero telemetry, zero analytics.
 - **No CGo required:** Compiles to a single static Go binary (`modernc.org/sqlite`).
 

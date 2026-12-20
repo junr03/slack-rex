@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -16,6 +17,64 @@ import (
 	"github.com/kvkenyon/slack-rex/internal/rpc"
 	"github.com/kvkenyon/slack-rex/internal/store"
 )
+
+var (
+	reANSIOSC = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?`)
+	reANSICSI = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	reANSIDCS = regexp.MustCompile(`\x1b[P_^X][^\x1b]*(?:\x1b\\)?`)
+	reANSIEsc = regexp.MustCompile(`\x1b[@-Z\\-_]`)
+)
+
+// SanitizeTerminalText strips terminal escape sequences (OSC, CSI, DCS, etc.) and
+// C0/C1/DEL control characters (preserving '\n' and '\t') from untrusted strings
+// before rendering to a terminal or CLI output.
+func SanitizeTerminalText(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = reANSIOSC.ReplaceAllString(s, "")
+	s = reANSICSI.ReplaceAllString(s, "")
+	s = reANSIDCS.ReplaceAllString(s, "")
+	s = reANSIEsc.ReplaceAllString(s, "")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == '\n' || r == '\t' {
+			b.WriteRune(r)
+			continue
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// isSafeHyperlinkURL checks that rawURL uses an allowed scheme (http, https, mailto)
+// and contains no C0/C1/DEL control characters that could break out of OSC 8.
+func isSafeHyperlinkURL(rawURL string) bool {
+	if rawURL == "" {
+		return false
+	}
+	for _, r := range rawURL {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return false
+		}
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		return u.Host != ""
+	case "mailto":
+		return u.Opaque != "" || u.Path != ""
+	default:
+		return false
+	}
+}
 
 // OSC 7501 Program Status states & kinds (per Rex Program Status Protocol 0.4).
 const (
@@ -314,6 +373,50 @@ func (t *StatusTracker) Sync(items []store.InboxItem, workspaces []rpc.Workspace
 	}
 }
 
+// SyncZen suppresses all pulsing unread/mention/DM records in Rex and shows a single calm
+// idle Zen Mode pill so deep work is never interrupted by glowing attention badges.
+func (t *StatusTracker) SyncZen(until int64) {
+	if t == nil || t.w == nil {
+		return
+	}
+	var buf strings.Builder
+	for id := range t.active {
+		buf.WriteString(EncodeStatus(StatusReport{State: StateClear, ID: id}))
+	}
+	t.active = make(map[string]string)
+
+	msg := "Zen mode (notifications paused)"
+	if until > 0 {
+		rem := time.Until(time.Unix(until, 0)).Round(time.Minute)
+		if rem < time.Minute {
+			rem = time.Minute
+		}
+		if rem >= time.Hour {
+			h := int(rem / time.Hour)
+			m := int((rem % time.Hour) / time.Minute)
+			if m > 0 {
+				msg = fmt.Sprintf("Zen %dh%dm", h, m)
+			} else {
+				msg = fmt.Sprintf("Zen %dh", h)
+			}
+		} else {
+			msg = fmt.Sprintf("Zen %dm", int(rem/time.Minute))
+		}
+	}
+	rootSeq := EncodeStatus(StatusReport{
+		State: StateIdle,
+		App:   "slack",
+		Msg:   msg,
+	})
+	if rootSeq != t.root {
+		buf.WriteString(rootSeq)
+		t.root = rootSeq
+	}
+	if buf.Len() > 0 {
+		_, _ = io.WriteString(t.w, buf.String())
+	}
+}
+
 // ClearAll clears every OSC 7501 record on exit.
 func (t *StatusTracker) ClearAll() {
 	if t == nil || t.w == nil {
@@ -371,9 +474,10 @@ func EmitResumeClear(w io.Writer) {
 	_, _ = io.WriteString(w, "\x1b]7577;"+body+":mac="+hex.EncodeToString(sum[:])+"\x1b\\")
 }
 
-// Hyperlink wraps label in an OSC 8 terminal hyperlink.
+// Hyperlink wraps label in an OSC 8 terminal hyperlink after validating that rawURL
+// uses a safe scheme (http, https, or mailto) and contains no control characters.
 func Hyperlink(rawURL, label string) string {
-	if rawURL == "" {
+	if !isSafeHyperlinkURL(rawURL) {
 		return label
 	}
 	return "\x1b]8;;" + rawURL + "\x1b\\" + label + "\x1b]8;;\x1b\\"

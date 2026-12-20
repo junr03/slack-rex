@@ -96,6 +96,10 @@ func main() {
 		runMCP(paths, args)
 	case "jump":
 		runJump(paths, args)
+	case "zen":
+		runZen(paths, args)
+	case "triage":
+		runTriage(paths, args)
 	case "version", "-v", "--version":
 		fmt.Println(version.Summary())
 	case "help", "-h", "--help":
@@ -126,6 +130,8 @@ Core:
 
 Messaging & Triage (supports --json):
   inbox         List prioritized unread mentions, DMs, drafts, and channels
+  triage        List missed messages ranked by importance (P0..P3)
+  zen           Pause notifications & Rex pills for focused deep work (e.g. slack-rex zen 1h|off)
   channels      List cached channels and DMs
   read          Read messages in a channel or thread
   send          Send a message to a channel or DM
@@ -439,9 +445,9 @@ func runDigest(paths config.Paths, args []string) {
 		return
 	}
 	for _, e := range entries {
-		fmt.Printf("## %s [%s, unread=%d, mentions=%d]\n", e.Inbox.ChannelName, e.Inbox.Priority, e.Inbox.UnreadCount, e.Inbox.MentionCount)
+		fmt.Printf("## %s [%s, unread=%d, mentions=%d]\n", rex.SanitizeTerminalText(e.Inbox.ChannelName), e.Inbox.Priority, e.Inbox.UnreadCount, e.Inbox.MentionCount)
 		for _, m := range e.Messages {
-			fmt.Printf("  [%s] %s: %s\n", m.TS, m.AuthorName, m.Text)
+			fmt.Printf("  [%s] %s: %s\n", m.TS, rex.SanitizeTerminalText(m.AuthorName), rex.SanitizeTerminalText(m.Text))
 		}
 		fmt.Println()
 	}
@@ -466,17 +472,25 @@ func runStatus(paths config.Paths, args []string) {
 		ver = "dev"
 	}
 	fmt.Printf("slack-rex daemon %s (pid %d) — %d unread, %d mentions\n", ver, status.PID, status.Unread, status.Mentions)
+	if status.ZenActive {
+		if status.ZenUntil > 0 {
+			rem := time.Until(time.Unix(status.ZenUntil, 0)).Round(time.Minute)
+			fmt.Printf("  🧘 Zen mode active (%s remaining — until %s)\n", rem, time.Unix(status.ZenUntil, 0).Format("15:04"))
+		} else {
+			fmt.Printf("  🧘 Zen mode active (indefinite — run `slack-rex zen off` to resume)\n")
+		}
+	}
 	if status.LatestVersion != "" {
 		fmt.Printf("  ⬆ update available: %s (run `slack-rex update`)\n", status.LatestVersion)
 	}
 	for _, w := range status.Workspaces {
 		state := "connected"
 		if w.AuthError != "" {
-			state = "AUTH ERROR: " + w.AuthError
+			state = "AUTH ERROR: " + rex.SanitizeTerminalText(w.AuthError)
 		} else if !w.Connected {
 			state = "connecting"
 		}
-		fmt.Printf("  %s (%s): %s\n", w.TeamName, w.TeamID, state)
+		fmt.Printf("  %s (%s): %s\n", rex.SanitizeTerminalText(w.TeamName), w.TeamID, state)
 	}
 }
 
@@ -513,7 +527,7 @@ func runInbox(paths config.Paths, args []string) {
 		} else if it.UnreadCount > 0 {
 			badge = fmt.Sprintf("[%d]", it.UnreadCount)
 		}
-		fmt.Printf("%-8s %-24s %s: %s\n", badge, it.ChannelName, it.Author, it.Preview)
+		fmt.Printf("%-8s %-24s %s: %s\n", badge, rex.SanitizeTerminalText(it.ChannelName), rex.SanitizeTerminalText(it.Author), rex.SanitizeTerminalText(it.Preview))
 	}
 }
 
@@ -536,7 +550,7 @@ func runChannels(paths config.Paths, args []string) {
 		return
 	}
 	for _, c := range chans {
-		fmt.Printf("%s\t%-28s\t%-8s\tunread=%d mentions=%d\n", c.ID, c.DisplayName, c.Kind, c.UnreadCount, c.MentionCount)
+		fmt.Printf("%s\t%-28s\t%-8s\tunread=%d mentions=%d\n", c.ID, rex.SanitizeTerminalText(c.DisplayName), c.Kind, c.UnreadCount, c.MentionCount)
 	}
 }
 
@@ -579,9 +593,9 @@ func runRead(paths config.Paths, args []string) {
 		printJSON(res)
 		return
 	}
-	fmt.Printf("=== %s (%s) ===\n", res.Channel.DisplayName, res.Channel.ID)
+	fmt.Printf("=== %s (%s) ===\n", rex.SanitizeTerminalText(res.Channel.DisplayName), res.Channel.ID)
 	for _, m := range res.Messages {
-		fmt.Printf("[%s] %s: %s\n", m.TS, m.AuthorName, m.Text)
+		fmt.Printf("[%s] %s: %s\n", m.TS, rex.SanitizeTerminalText(m.AuthorName), rex.SanitizeTerminalText(m.Text))
 	}
 }
 
@@ -720,7 +734,7 @@ func runSearch(paths config.Paths, args []string) {
 		return
 	}
 	for _, m := range msgs {
-		fmt.Printf("[%s %s] %s: %s\n", m.ChannelID, m.TS, m.AuthorName, m.Text)
+		fmt.Printf("[%s %s] %s: %s\n", m.ChannelID, m.TS, rex.SanitizeTerminalText(m.AuthorName), rex.SanitizeTerminalText(m.Text))
 	}
 }
 
@@ -815,7 +829,7 @@ func runDrafts(paths config.Paths, args []string) {
 		return
 	}
 	for _, d := range drafts {
-		fmt.Printf("[%s] %s (thread=%s): %s\n", d.Source, d.ChannelID, d.ThreadTS, d.Text)
+		fmt.Printf("[%s] %s (thread=%s): %s\n", rex.SanitizeTerminalText(d.Source), d.ChannelID, d.ThreadTS, rex.SanitizeTerminalText(d.Text))
 	}
 }
 
@@ -852,10 +866,14 @@ func runWatch(paths config.Paths, args []string) {
 	fmt.Fprint(os.Stdout, rex.WindowTitle("Slack Watch"))
 
 	refresh := func() {
-		var items []store.InboxItem
-		_ = cl.Call(ctx, "inbox", rpc.InboxParams{TeamID: *team}, &items)
 		var st rpc.StatusResult
 		_ = cl.Call(ctx, "status", nil, &st)
+		if st.ZenActive {
+			tracker.SyncZen(st.ZenUntil)
+			return
+		}
+		var items []store.InboxItem
+		_ = cl.Call(ctx, "inbox", rpc.InboxParams{TeamID: *team}, &items)
 		tracker.Sync(items, st.Workspaces)
 	}
 
@@ -1194,10 +1212,12 @@ func runCloud(paths config.Paths, args []string) {
 		}
 		fmt.Printf("Configured safe SQLite snapshot sync -> %s (every %dm)\n", dir, cfg.CloudSyncIntervalM)
 		fmt.Println("Note: credentials stay in macOS Keychain and are never written to cloud storage.")
-		// Perform an initial snapshot right away.
+		fmt.Println("Warning: cache-snapshot.db stores cached Slack messages, DMs, and drafts in plaintext in your chosen cloud folder.")
+		// Sync config to running daemon and perform an initial snapshot right away.
 		cl := rpc.NewClient(paths.SocketPath)
+		_ = cl.Call(context.Background(), "config_set", cfg, nil)
 		var res map[string]any
-		if err := cl.Call(context.Background(), "cloud_sync", map[string]string{"action": "push", "dir": dir}, &res); err == nil {
+		if err := cl.Call(context.Background(), "cloud_sync", map[string]string{"action": "push"}, &res); err == nil {
 			fmt.Printf("Saved initial snapshot: %v\n", res["path"])
 		}
 		if info, serr := service.Status(); serr == nil && info.Installed {
@@ -1256,28 +1276,26 @@ func runCloud(paths config.Paths, args []string) {
 
 func runMCP(paths config.Paths, args []string) {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
-	allowSend := fs.Bool("allow-send", false, "Expose slack_send tool (disabled by default so agents stage drafts)")
+	allowSend := fs.Bool("allow-send", false, "Expose slack_send/slack_react tools (disabled by default; connects to read/draft agent.sock)")
 	_ = fs.Parse(args)
 
 	// Ensure the local daemon is running (silently, never writing to stdout which carries MCP JSON-RPC).
-	if err := ensureDaemonQuiet(paths); err != nil {
-		fmt.Fprintf(os.Stderr, "slack-rex mcp: warning starting daemon: %v\n", err)
-	}
+	ensureDaemonRunning(paths)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cl := rpc.NewClient(paths.SocketPath)
+	// Enforce draft-by-default in the daemon itself: use the restricted agent.sock unless --allow-send is set.
+	sockPath := paths.AgentSocketPath
+	if *allowSend || sockPath == "" {
+		sockPath = paths.SocketPath
+	}
+	cl := rpc.NewClient(sockPath)
 	srv := mcp.NewServer(cl, mcp.Options{AllowSend: *allowSend})
 	if err := srv.ServeStdio(ctx, os.Stdin, os.Stdout); err != nil && ctx.Err() == nil {
 		fmt.Fprintf(os.Stderr, "slack-rex mcp: %v\n", err)
 		os.Exit(1)
 	}
-}
-
-func ensureDaemonQuiet(paths config.Paths) error {
-	ensureDaemonRunning(paths)
-	return nil
 }
 
 func runJump(paths config.Paths, args []string) {
@@ -1286,6 +1304,7 @@ func runJump(paths config.Paths, args []string) {
 	channel := fs.String("channel", "", "Channel or DM ID/name to open")
 	threadTS := fs.String("thread", "", "Optional thread root timestamp")
 	msgTS := fs.String("ts", "", "Optional specific message timestamp to highlight")
+	triage := fs.Bool("triage", false, "Open Priority Triage queue in the running TUI")
 	noFocus := fs.Bool("no-focus", false, "Do not activate/focus Rex or terminal app")
 	_ = fs.Parse(args)
 
@@ -1293,8 +1312,8 @@ func runJump(paths config.Paths, args []string) {
 	if ch == "" && fs.NArg() > 0 {
 		ch = strings.TrimSpace(fs.Arg(0))
 	}
-	if ch == "" {
-		fatal(fmt.Errorf("usage: slack-rex jump --channel <id|name> [--team <id>] [--thread <ts>] [--ts <ts>]"))
+	if !*triage && ch == "" {
+		fatal(fmt.Errorf("usage: slack-rex jump --channel <id|name> [--team <id>] [--thread <ts>] [--ts <ts>] | --triage"))
 	}
 
 	cl := rpc.NewClient(paths.SocketPath)
@@ -1303,6 +1322,7 @@ func runJump(paths config.Paths, args []string) {
 		ChannelID: ch,
 		ThreadTS:  strings.TrimSpace(*threadTS),
 		MessageTS: strings.TrimSpace(*msgTS),
+		Triage:    *triage,
 	}
 
 	callNav := func() (rpc.NavigateResult, error) {
@@ -1336,7 +1356,7 @@ func focusSlackHostApp() {
 		return
 	}
 	// If Rex is installed/running, switch its macOS app client directly to the Slack session.
-	if rexBin := findRexBinary(); rexBin != "" {
+	if rexBin := rex.FindBin(); rexBin != "" {
 		if sessionID := findSlackRexSessionID(rexBin); sessionID != "" {
 			if clientID := findRexAppClientID(rexBin); clientID != "" {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -1422,20 +1442,97 @@ func findRexAppClientID(rexBin string) string {
 	return fallback
 }
 
-func findRexBinary() string {
-	if p, err := exec.LookPath("rex"); err == nil && p != "" {
-		return p
+func runZen(paths config.Paths, args []string) {
+	fs := flag.NewFlagSet("zen", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "Output JSON")
+	_ = fs.Parse(args)
+
+	cl := rpc.NewClient(paths.SocketPath)
+	arg := ""
+	if fs.NArg() > 0 {
+		arg = strings.ToLower(strings.TrimSpace(fs.Arg(0)))
 	}
-	home, _ := os.UserHomeDir()
-	candidates := []string{
-		filepath.Join(home, "Library", "Application Support", "com.superlogical.rex", "RexServer", "Versions", "Current", "Rex Server.app", "Contents", "MacOS", "rex"),
-		"/opt/homebrew/bin/rex",
-		"/usr/local/bin/rex",
-	}
-	for _, c := range candidates {
-		if info, err := os.Stat(c); err == nil && !info.IsDir() {
-			return c
+
+	if arg == "" || arg == "status" {
+		var st rpc.StatusResult
+		if err := cl.Call(context.Background(), "status", nil, &st); err != nil {
+			fatal(err)
 		}
+		if *asJSON {
+			printJSON(map[string]any{"active": st.ZenActive, "until": st.ZenUntil})
+			return
+		}
+		if !st.ZenActive {
+			fmt.Println("Zen mode is off. Enable with: `slack-rex zen 30m`, `slack-rex zen 1h`, or `slack-rex zen on`")
+			return
+		}
+		if st.ZenUntil > 0 {
+			rem := time.Until(time.Unix(st.ZenUntil, 0)).Round(time.Minute)
+			fmt.Printf("🧘 Zen mode active (%s remaining — ends %s)\n", rem, time.Unix(st.ZenUntil, 0).Format("15:04"))
+		} else {
+			fmt.Println("🧘 Zen mode active (indefinite — run `slack-rex zen off` to resume)")
+		}
+		return
 	}
-	return ""
+
+	var params rpc.ZenSetParams
+	switch arg {
+	case "off", "end", "stop", "0":
+		params.Off = true
+	case "on", "indefinite", "forever":
+		params.Indefinite = true
+	case "tomorrow":
+		now := time.Now()
+		tom := time.Date(now.Year(), now.Month(), now.Day()+1, 9, 0, 0, 0, now.Location())
+		params.Until = tom.Unix()
+	default:
+		d, err := time.ParseDuration(arg)
+		if err != nil || d <= 0 {
+			fatal(fmt.Errorf("invalid zen duration %q (use e.g. 30m, 1h, 2h, tomorrow, on, off)", arg))
+		}
+		params.DurationS = int(d.Seconds())
+	}
+
+	var res rpc.ZenResult
+	if err := cl.Call(context.Background(), "zen_set", params, &res); err != nil {
+		fatal(err)
+	}
+	if *asJSON {
+		printJSON(res)
+		return
+	}
+	if !res.Active {
+		fmt.Printf("Zen mode ended. %d missed item(s) (%d urgent) — run `slack-rex jump --triage` or press T in slack-rex.\n", res.Missed, res.Urgent)
+		return
+	}
+	if res.Until > 0 {
+		fmt.Printf("🧘 Zen mode enabled until %s (notifications & Rex pills paused)\n", time.Unix(res.Until, 0).Format("15:04"))
+	} else {
+		fmt.Println("🧘 Zen mode enabled indefinitely (notifications & Rex pills paused)")
+	}
+}
+
+func runTriage(paths config.Paths, args []string) {
+	fs := flag.NewFlagSet("triage", flag.ExitOnError)
+	team := fs.String("team", "", "Filter by workspace team ID")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	_ = fs.Parse(args)
+
+	cl := rpc.NewClient(paths.SocketPath)
+	var items []store.TriageItem
+	if err := cl.Call(context.Background(), "triage", rpc.TriageParams{TeamID: *team}, &items); err != nil {
+		fatal(err)
+	}
+	if *asJSON {
+		printJSON(items)
+		return
+	}
+	if len(items) == 0 {
+		fmt.Println("✨ All caught up — no missed Slack messages to triage.")
+		return
+	}
+	for _, it := range items {
+		reasons := strings.Join(it.Reasons, ", ")
+		fmt.Printf("[%s %-12s %3d] %-24s (%s)  %s\n", it.Tier, it.TierLabel, it.Score, rex.SanitizeTerminalText(it.ChannelName), rex.SanitizeTerminalText(reasons), rex.SanitizeTerminalText(it.Preview))
+	}
 }
