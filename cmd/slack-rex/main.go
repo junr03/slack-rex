@@ -19,6 +19,7 @@ import (
 	"github.com/kvkenyon/slack-rex/internal/auth"
 	"github.com/kvkenyon/slack-rex/internal/config"
 	"github.com/kvkenyon/slack-rex/internal/daemon"
+	"github.com/kvkenyon/slack-rex/internal/demo"
 	"github.com/kvkenyon/slack-rex/internal/mcp"
 	"github.com/kvkenyon/slack-rex/internal/rex"
 	"github.com/kvkenyon/slack-rex/internal/rpc"
@@ -51,6 +52,8 @@ func main() {
 		runAuth(paths, args)
 	case "daemon":
 		runDaemon(paths, args)
+	case "demo", "--demo":
+		runDemo(args)
 	case "tui":
 		runTUI(paths, args)
 	case "status":
@@ -119,6 +122,7 @@ Usage:
   slack-rex <command> [flags]
 
 Core:
+  demo          Launch offline demo mode with realistic mock channels, charts & drafts (no login)
   auth          Add or refresh a Slack workspace (xoxc token + xoxd cookie)
   daemon        Run the persistent multi-workspace Slack sync daemon
   service       Manage OS background daemon (launchd on macOS / systemd --user on Linux)
@@ -344,13 +348,45 @@ func runDaemon(paths config.Paths, args []string) {
 	}
 }
 
+func runDemo(args []string) {
+	fs := flag.NewFlagSet("demo", flag.ExitOnError)
+	channel := fs.String("channel", "", "Optional channel to focus in pop-out mode")
+	_ = fs.Parse(args)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	srv, err := demo.Start(ctx)
+	if err != nil {
+		fatal(err)
+	}
+	defer srv.Close()
+
+	if err := tui.Run(tui.Options{
+		SocketPath: srv.SocketPath(),
+		Channel:    *channel,
+	}); err != nil {
+		fatal(err)
+	}
+}
+
 func runTUI(paths config.Paths, args []string) {
 	fs := flag.NewFlagSet("tui", flag.ExitOnError)
 	team := fs.String("team", "", "Filter to workspace team ID")
 	channel := fs.String("channel", "", "Focus on a single channel/DM (pop-out mode)")
 	threadTS := fs.String("thread", "", "Focus on a specific thread timestamp")
 	autostart := fs.Bool("autostart", true, "Automatically start the background daemon if not running")
+	demoMode := fs.Bool("demo", false, "Run in offline demo mode with mock workspace data (no credentials required)")
 	_ = fs.Parse(args)
+
+	if *demoMode {
+		var dArgs []string
+		if *channel != "" {
+			dArgs = append(dArgs, "--channel", *channel)
+		}
+		runDemo(dArgs)
+		return
+	}
 
 	if *autostart {
 		ensureDaemonRunning(paths)

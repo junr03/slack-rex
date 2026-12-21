@@ -17,15 +17,25 @@
 
 Most terminal Slack clients require workspace admin approval for a custom OAuth app, render raw JSON or mangled `<url|text>`, break on emoji widths, can't display screenshots, and know nothing about your terminal workflow.
 
-`slack-rex` is built to be an **actual daily-driver replacement** for the 1.5 GB Electron app:
+| | Electron Slack | `slack-rex` |
+|---|---|---|
+| **Memory footprint** | ~1.2–1.8 GB RAM | **~35–50 MB RAM** (single static Go binary) |
+| **Workspace admin approval** | Required for custom bots/MCP | **None** (`auth --desktop` or browser `Copy as cURL`) |
+| **Search latency** | Network round-trip | **`<10ms`** local SQLite FTS5 + Hybrid/Semantic vectors |
+| **AI agent safety** | Custom OAuth app / full send perms | **Daemon-enforced `agent.sock`** (read + stage drafts only by default) |
+| **Focus & triage** | Noisy badges | **Priority Triage (`T`)** + **Zen / Focus Mode (`Z`)** |
+| **Try without logging in** | — | **`slack-rex --demo`** (100% offline mock workspace) |
 
-- **Zero Admin Approval & Multi-Workspace** — Imports your already signed-in macOS Slack Desktop session in one command (`slack-rex auth --desktop`, decrypted locally via macOS Keychain) or from a browser `Copy as cURL` snippet (`slack-rex auth --curl`). Credentials live exclusively in macOS Keychain.
+`slack-rex` is built to be an **actual daily-driver replacement** for the Electron app:
+
+- **Zero Admin Approval & Multi-Workspace** — Imports your already signed-in macOS Slack Desktop session in one command (`slack-rex auth --desktop`, decrypted locally via macOS Keychain) or from a browser `Copy as cURL` snippet (`slack-rex auth --curl`). Credentials live exclusively in macOS Keychain (`security -i` via stdin, isolated per `SLACK_REX_HOME`).
 - **Game-Loop Framebuffer (Bubble Tea v2 + Ultraviolet)** — Double-buffered 2D cell grid with cell-level diffing, **DEC Mode 2026 Synchronized Output**, and cached message-list rendering. Zero tearing, zero flicker, silky 1-line macOS trackpad momentum scrolling.
 - **Works in Any Terminal (No Rex Required)** — Runs standalone on macOS & Linux in **Ghostty, Kitty, WezTerm, iTerm2, Alacritty, Terminal.app, tmux, and Zellij**. Inline images & sender avatars render via Kitty Graphics Protocol where supported and automatically fall back to crisp colored half-blocks (`▀`) everywhere else. Pop-out tabs (`p`) and floating panes (`f`) adapt natively to **tmux**, **Zellij**, **Kitty**, **WezTerm**, and **Rex**.
+- **Priority Triage (`T`) & Zen / Focus Mode (`Z`)** — Superhuman-style P0–P3 missed-message triage queue with instant Ack/Reply/Sweep, plus timed Zen Mode (`slack-rex zen 1h`) that silences alerts until you're ready to catch up.
 - **Sender Avatars, Inline Images & Custom Workspace Emojis** — Renders user & bot/app profile icons, photos, screenshots, and custom emojis inline with automatic viewport clipping, fullscreen zoom (`v`), drag-and-drop file upload, and `Ctrl+V` clipboard screenshot paste (macOS & Linux Wayland/X11).
-- **Vim Ergonomics + Full Mouse Support** — Unified agnostic **Unreads feed** (channels, DMs & unread threads together), live online presence (`●`/`○`), on-demand `/` fuzzy sidebar filter, inline `@user` / `#channel` / `:emoji:` autocomplete, native macOS/Linux desktop notifications, **drag-to-select copy** + Vim yank (`y`/`Y`), Back/Forward history (`b`/`B`), interactive **Settings screen** (`,` / `S`), and safe **iCloud Drive / Google Drive** SQLite snapshot sync (`slack-rex cloud`).
+- **Vim Ergonomics + Full Mouse Support** — Unified **Unreads feed** (channels, DMs & unread threads together), live online presence (`●`/`○`), `/` fuzzy sidebar filter, inline `@user` / `#channel` / `:emoji:` autocomplete, native macOS/Linux desktop notifications, **drag-to-select copy** + Vim yank (`y`/`Y`), Back/Forward history (`b`/`B`), interactive **Settings screen** (`,` / `S`), and **iCloud Drive / Google Drive** SQLite snapshot sync (`slack-rex cloud`).
+- **Built for AI Coding Agents & MCP** — Persistent local daemon with a pure-Go **SQLite WAL + FTS5** cache and a daemon-enforced read/draft-only **`agent.sock`** for `slack-rex mcp`. Press **`A`** for native **Agent Handoff** (opens Claude Code, Codex, Antigravity, or OpenCode in a split pane with context) — agents stage drafts straight into your composer for one-keypress human approval and never send behind your back.
 - **Optional Rex Superpowers** — When running inside Rex, automatically enables live unread/mention session pills (**OSC 7501**), session auto-resume (**OSC 7577**), and global Command Palette triage/reply (`Alt+Cmd+L` / `Alt+Cmd+S`).
-- **Built for AI Coding Agents** — Persistent local daemon with a pure-Go **SQLite WAL + FTS5** cache and Unix-socket RPC (`<10ms` CLI queries). Claude Code, Codex, or Antigravity can summarize your inbox (`slack-rex digest --json`) and stage drafts (`slack-rex draft set --source agent`) that show up in the TUI for one-keypress human approval — agents never send messages behind your back.
 
 ---
 
@@ -48,6 +58,12 @@ brew install slack-rex
 ```sh
 go install github.com/kvkenyon/slack-rex/cmd/slack-rex@latest
 ```
+
+**Want to test-drive first without logging in?**
+```sh
+slack-rex --demo
+```
+Launches a 100% offline mock workspace with GitHub PR & Sentry cards, an inline latency chart image, threads, Priority Triage (`T`), Zen Mode (`Z`), and a pre-staged Agent draft — never touches your real Slack or Keychain.
 
 ### 2. Authenticate (Zero Admin Approval)
 
@@ -223,14 +239,14 @@ Pick your preferred CLI (`auto` / `claude` / `codex` / `agy` / `opencode`) anyti
 
 ---
 
-## Security & Privacy
+## Security & Privacy FAQ
 
-- **Local-only credentials:** Your `xoxc-` token and `d=xoxd-` cookie are stored in **macOS Keychain** (`security -i` via stdin, never argv) and never silently downgraded to plaintext files. Custom `SLACK_REX_HOME` profiles use isolated Keychain service names unless `SLACK_REX_NO_KEYCHAIN=1` is explicitly set.
-- **Daemon-enforced agent safety:** The daemon exposes a restricted `agent.sock` (read-only + draft staging) used by `slack-rex mcp` by default; direct send/react/upload/config RPCs require explicit `--allow-send` or the TUI/CLI `daemon.sock`.
-- **Semantic search privacy:** `auto` semantic search only uses local **Ollama**. Cloud embedding providers (`openai`, `gemini`) never activate automatically from environment variables — they require explicit selection in Settings/config.
+- **Why doesn't this require Slack admin approval?** `slack-rex` uses your own browser/desktop session (`xoxc-` token + `d=xoxd-` cookie) directly against `slack.com`, exactly like your browser or Electron Slack — no third-party OAuth app, no proxy server, no telemetry.
+- **Where do my credentials live?** Exclusively in **macOS Keychain** (written via `security -i` stdin, never argv) with zero silent plaintext fallback. Custom `SLACK_REX_HOME` profiles use isolated Keychain service names unless `SLACK_REX_NO_KEYCHAIN=1` is explicitly set.
+- **How are AI agents kept from sending messages?** The daemon enforces read + local draft-staging policy on a separate `agent.sock` used by `slack-rex mcp` by default; `send`, `edit`, `delete`, `react`, `upload`, `config_set`, and `cloud_sync` are rejected in the daemon unless `--allow-send` is explicitly enabled.
+- **Does semantic search send messages to the cloud?** No — `auto` mode only uses local **Ollama**. Cloud embedding providers (`openai`, `gemini`) require explicit opt-in in Settings/config.
+- **How are terminal escape attacks & updates handled?** All untrusted Slack content is sanitized via `internal/termtext.Sanitize` before rendering, OSC 8 links are restricted to control-free `http`/`https`/`mailto`, attachment auto-open uses a safe preview allowlist, and `slack-rex update` verifies both SHA-256 checksums and pinned Ed25519 signatures (`checksums.txt.sig`).
 - **Cloud snapshot sync:** Credentials stay in Keychain and are never synced, **but `cache-snapshot.db` stores cached Slack messages, DMs, and drafts in plaintext** in your chosen iCloud/Google Drive/custom folder.
-- **Signed updates:** `slack-rex update` verifies SHA-256 checksums and supports pinned Ed25519 signature verification (`checksums.txt.sig`) when built with `RELEASE_PUBLIC_KEY`.
-- **Direct connection:** `slack-rex` talks directly to `slack.com` over HTTPS/WSS — zero proxy servers, zero telemetry, zero analytics.
 - **No CGo required:** Compiles to a single static Go binary (`modernc.org/sqlite`).
 
 ## Contributing
