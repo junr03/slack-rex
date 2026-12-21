@@ -18,6 +18,42 @@ permissions:
   contents: read
 
 jobs:
+  pr-hygiene:
+    name: PR Hygiene
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check target branch policy
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          if [ "$BASE_REF" = "main" ] && { [ "$HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "develop" ]; }; then
+            echo "::warning::Feature and bug-fix PRs should target 'develop' rather than 'main' (see CONTRIBUTING.md)."
+          fi
+
+      - name: Scan added lines for accidental Slack credentials
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Reject real-looking Slack tokens/cookies added outside test fixtures and docs.
+          hits=$(git diff -U0 "$BASE_SHA"..."$HEAD_SHA" -- \
+            ':!*_test.go' ':!*.md' ':!.github/workflows/ci.yml' \
+            | grep -E '^\+.*(xox[cbp]-[0-9]{8,}-[0-9A-Za-z-]{10,}|xoxd-[0-9A-Za-z%+/=]{24,})' || true)
+          if [ -n "$hits" ]; then
+            echo "::error::Possible Slack credential detected in added non-test code:"
+            echo "$hits"
+            exit 1
+          fi
+
   lint:
     name: Format & Vet
     runs-on: ubuntu-latest

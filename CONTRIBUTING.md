@@ -30,6 +30,8 @@ go build -o ./slack-rex ./cmd/slack-rex
 
 ## Guidelines
 
+See [.github/REVIEW_GUIDELINES.md](.github/REVIEW_GUIDELINES.md) for the full security, concurrency, and architecture review checklist.
+
 1. **Keep tests offline & self-contained** — All tests must run without Slack credentials, live sockets, or external network access (use in-memory `http.RoundTripper` and `net.Pipe()`).
 2. **Never commit secrets or real workspace data** — Do not include real `xoxc-`/`xoxd-` tokens, workspace IDs, private channel names, or real user messages in test fixtures or screenshots.
 3. **Preserve terminal rendering invariants** — Any TUI layout change should keep `TestScrollAndComposerIntegrity` and `TestRenderIntegrityAcrossSizes` passing (no grapheme splitting across ANSI codes, exact frame height, intact borders, visible composer).
