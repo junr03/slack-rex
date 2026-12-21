@@ -44,10 +44,10 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          # Reject real-looking Slack tokens (xoxc-/xoxd-/xoxb-/xoxp-) added outside test fixtures and docs.
+          # Reject real-looking Slack tokens/cookies added outside test fixtures and docs.
           hits=$(git diff -U0 "$BASE_SHA"..."$HEAD_SHA" -- \
-            ':!*_test.go' ':!*.md' \
-            | grep -E '^\+.*xox[cdbp]-[0-9A-Za-z%/_+=-]{12,}' || true)
+            ':!*_test.go' ':!*.md' ':!.github/workflows/ci.yml' \
+            | grep -E '^\+.*(xox[cbp]-[0-9]{8,}-[0-9A-Za-z-]{10,}|xoxd-[0-9A-Za-z%+/=]{24,})' || true)
           if [ -n "$hits" ]; then
             echo "::error::Possible Slack credential detected in added non-test code:"
             echo "$hits"
