@@ -32,6 +32,7 @@ type zenSetResultMsg struct {
 }
 
 func (m *Model) enterTriageMode() tea.Cmd {
+	m.stashComposer()
 	m.triageMode = true
 	m.triageReplyFocus = false
 	m.triageIdx = 0
@@ -55,8 +56,14 @@ func (m *Model) enterTriageMode() tea.Cmd {
 func (m *Model) exitTriageMode() {
 	m.triageMode = false
 	m.triageReplyFocus = false
+	if m.focus == focusComposer {
+		m.setFocus(focusTimeline)
+	}
 	m.composer.Blur()
 	m.clearComposerAutocomplete()
+	// Drop the triage item's text so it can't be sent to the active channel.
+	m.setComposerDraft("")
+	m.loadDraftIntoComposer()
 }
 
 func (m *Model) loadTriageCmd() tea.Cmd {
@@ -173,10 +180,29 @@ func (m *Model) handleTriageLoaded(msg triageLoadedMsg) tea.Cmd {
 		return m.setError("Triage load failed: " + msg.err.Error())
 	}
 	prevKey := ""
+	var replyingTo *store.TriageItem
 	if cur := m.selectedTriageItem(); cur != nil {
 		prevKey = cur.Key()
+		if m.triageReplyFocus {
+			it := *cur
+			replyingTo = &it
+		}
 	}
 	m.triageItems = msg.items
+	if replyingTo != nil {
+		// Keep the recipient queued while a reply is being typed, even if the item was just
+		// read elsewhere; otherwise the reply would silently go to whoever is next.
+		found := false
+		for _, it := range m.triageItems {
+			if it.Key() == prevKey {
+				found = true
+				break
+			}
+		}
+		if !found {
+			m.triageItems = append([]store.TriageItem{*replyingTo}, m.triageItems...)
+		}
+	}
 	if len(m.triageItems) == 0 {
 		m.triageIdx = 0
 		m.triagePreviewKey = ""
@@ -429,9 +455,12 @@ func (m *Model) submitTriageReply() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	text := m.expandComposerWireTokens(rawVal)
-	m.composerWireMap = make(map[string]string)
-	m.clearComposerAutocomplete()
-	m.composer.SetValue("")
+	undelivered := failedSend{
+		key:     conversationKey(it.TeamID, it.ChannelID, it.ThreadTS),
+		label:   it.ChannelName,
+		content: m.takeComposer(),
+	}
+	undelivered.content.text = rawVal
 	m.triageReplyFocus = false
 	m.composer.Blur()
 
@@ -459,7 +488,7 @@ func (m *Model) submitTriageReply() (tea.Model, tea.Cmd) {
 				TS:       target.LatestTS,
 			}, nil)
 		}
-		return actionResultMsg{status: "Sent & cleared " + target.ChannelName, err: err, reInbox: true, restoreText: rawVal}
+		return actionResultMsg{status: "Sent & cleared " + target.ChannelName, err: err, reInbox: true, undelivered: &undelivered}
 	}
 	return m, tea.Batch(m.setStatus("Sending to "+target.ChannelName+"…"), advCmd, sendCmd)
 }
