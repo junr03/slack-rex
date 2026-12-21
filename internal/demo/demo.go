@@ -44,7 +44,11 @@ type Server struct {
 // Start creates a temporary demo workspace, seeds realistic channels, threads, attachments,
 // inline charts, staged agent drafts, and starts serving RPC over a temp Unix socket.
 func Start(parent context.Context) (*Server, error) {
-	dir, err := os.MkdirTemp("", "slack-rex-demo-*")
+	// Prefer /tmp for a short Unix socket path so macOS never hits its 104-byte sun_path limit.
+	dir, err := os.MkdirTemp("/tmp", "srx-demo-*")
+	if err != nil {
+		dir, err = os.MkdirTemp("", "srx-demo-*")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("create demo temp dir: %w", err)
 	}
