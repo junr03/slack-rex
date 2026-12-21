@@ -146,6 +146,20 @@ func minInt(a, b int) int {
 	return b
 }
 
+// convertToPNG converts formats Go can't decode (WebP, HEIC, AVIF) using macOS's native sips.
+// Callers must check the result's dimensions. It is a variable so tests can stand in for sips.
+var convertToPNG = func(path string) ([]byte, error) {
+	if runtime.GOOS != "darwin" {
+		return nil, errors.New("image conversion is only available on macOS")
+	}
+	outPNG := path + ".converted.png"
+	defer os.Remove(outPNG)
+	if err := exec.Command("/usr/bin/sips", "-s", "format", "png", path, "--out", outPNG).Run(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(outPNG)
+}
+
 // PrepareEmojiPNG loads a custom Slack emoji image (PNG/GIF/JPEG/WebP) and returns PNG bytes
 // ready for a crisp 2x1 inline Kitty virtual placement.
 func PrepareEmojiPNG(path string) ([]byte, error) {
@@ -168,14 +182,16 @@ func PrepareEmojiPNG(path string) ([]byte, error) {
 		}
 	}
 	// Fallback on macOS: convert WebP / AVIF / HEIC custom emojis to PNG via native `sips`.
-	if runtime.GOOS == "darwin" {
-		outPNG := path + ".converted.png"
-		if err := exec.Command("/usr/bin/sips", "-s", "format", "png", path, "--out", outPNG).Run(); err == nil {
-			defer os.Remove(outPNG)
-			if converted, rerr := os.ReadFile(outPNG); rerr == nil && len(converted) > 0 {
-				return converted, nil
-			}
+	if converted, err := convertToPNG(path); err == nil {
+		// The original format was unreadable here, so this is the first chance to check its size.
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(converted))
+		if err == nil {
+			err = checkImageSize(cfg)
 		}
+		if err != nil {
+			return nil, err
+		}
+		return converted, nil
 	}
 	return nil, errors.New("unsupported custom emoji image format")
 }
@@ -195,17 +211,13 @@ func DecodeImageFile(path string) (image.Image, int, int, error) {
 	if errors.Is(err, errImageTooLarge) {
 		return nil, 0, 0, err
 	}
-	if runtime.GOOS == "darwin" {
-		outPNG := path + ".decoded.png"
-		if err := exec.Command("/usr/bin/sips", "-s", "format", "png", path, "--out", outPNG).Run(); err == nil {
-			defer os.Remove(outPNG)
-			if conv, rerr := os.ReadFile(outPNG); rerr == nil {
-				if img, derr := decodeImage(conv); derr == nil {
-					b := img.Bounds()
-					return img, b.Dx(), b.Dy(), nil
-				}
-			}
+	if converted, err := convertToPNG(path); err == nil {
+		img, err := decodeImage(converted)
+		if err != nil {
+			return nil, 0, 0, err
 		}
+		b := img.Bounds()
+		return img, b.Dx(), b.Dy(), nil
 	}
 	return nil, 0, 0, errors.New("unsupported image format")
 }

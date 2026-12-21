@@ -86,3 +86,24 @@ func TestHugeImagesAreNotDecoded(t *testing.T) {
 		t.Errorf("an 8K screenshot should be allowed: %v", err)
 	}
 }
+
+func TestHugeConvertedImagesAreNotUsed(t *testing.T) {
+	bomb, err := os.ReadFile(pngClaiming(t, 60000, 60000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := convertToPNG
+	t.Cleanup(func() { convertToPNG = original })
+	convertToPNG = func(string) ([]byte, error) { return bomb, nil }
+
+	webp := filepath.Join(t.TempDir(), "emoji.webp")
+	if err := os.WriteFile(webp, []byte("RIFF0000WEBP"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareEmojiPNG(webp); !errors.Is(err, errImageTooLarge) {
+		t.Errorf("emoji: err = %v", err)
+	}
+	if _, _, _, err := DecodeImageFile(webp); !errors.Is(err, errImageTooLarge) {
+		t.Errorf("image: err = %v", err)
+	}
+}
