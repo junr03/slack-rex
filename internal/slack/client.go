@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -114,6 +115,16 @@ func isRepeatable(method string) bool {
 	return method != "chat.postMessage" && method != "files.completeUploadExternal"
 }
 
+// sendErr describes a failure whose outcome is unknown. For methods that must not be repeated it
+// warns the user, unless the connection was never made and so nothing can have been delivered.
+func sendErr(method string, err error) error {
+	var op *net.OpError
+	if isRepeatable(method) || (errors.As(err, &op) && op.Op == "dial") {
+		return fmt.Errorf("slack %s: %w", method, err)
+	}
+	return fmt.Errorf("slack %s: no confirmation from Slack, so it may already have been delivered (check before resending): %w", method, err)
+}
+
 func isRetryableTransportErr(err error) bool {
 	if err == nil {
 		return false
@@ -159,10 +170,7 @@ func (c *Client) postForm(ctx context.Context, method string, params url.Values,
 				time.Sleep(time.Duration(attempt+1) * 250 * time.Millisecond)
 				continue
 			}
-			if !isRepeatable(method) && isRetryableTransportErr(err) {
-				return fmt.Errorf("slack %s: connection lost, so it may already have been delivered (check before resending): %w", method, err)
-			}
-			return fmt.Errorf("slack %s: %w", method, err)
+			return sendErr(method, err)
 		}
 		body, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
@@ -172,7 +180,7 @@ func (c *Client) postForm(ctx context.Context, method string, params url.Values,
 				time.Sleep(time.Duration(attempt+1) * 250 * time.Millisecond)
 				continue
 			}
-			return fmt.Errorf("slack %s read: %w", method, readErr)
+			return sendErr(method, fmt.Errorf("read response: %w", readErr))
 		}
 
 		if resp.StatusCode == http.StatusTooManyRequests {
@@ -203,6 +211,9 @@ func (c *Client) postForm(ctx context.Context, method string, params url.Values,
 			}
 		}
 
+		if resp.StatusCode >= 500 {
+			return sendErr(method, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 200)))
+		}
 		if resp.StatusCode >= 400 {
 			return fmt.Errorf("slack %s: HTTP %d: %s", method, resp.StatusCode, truncate(string(body), 200))
 		}

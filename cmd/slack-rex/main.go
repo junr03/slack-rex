@@ -323,7 +323,7 @@ func runAuth(paths config.Paths, args []string) {
 
 func daemonFlags(onError flag.ErrorHandling) (fs *flag.FlagSet, autoUpdate *bool) {
 	fs = flag.NewFlagSet("daemon", onError)
-	// The Homebrew service definition (Formula/slack-rex.rb) passes this flag.
+	// Service definitions installed by Homebrew formulas up to v0.6.1 pass this flag.
 	autoUpdate = fs.Bool("auto-update", false, "Install new releases automatically (same as the auto_update setting)")
 	return fs, autoUpdate
 }

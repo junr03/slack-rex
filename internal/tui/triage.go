@@ -32,6 +32,7 @@ type zenSetResultMsg struct {
 }
 
 func (m *Model) enterTriageMode() tea.Cmd {
+	m.stashComposer()
 	m.triageMode = true
 	m.triageReplyFocus = false
 	m.triageIdx = 0
@@ -60,7 +61,8 @@ func (m *Model) exitTriageMode() {
 	}
 	m.composer.Blur()
 	m.clearComposerAutocomplete()
-	// Drop the triage item's draft so it can't be sent to the active channel.
+	// Drop the triage item's text so it can't be sent to the active channel.
+	m.setComposerDraft("")
 	m.loadDraftIntoComposer()
 }
 
@@ -453,9 +455,12 @@ func (m *Model) submitTriageReply() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	text := m.expandComposerWireTokens(rawVal)
-	m.composerWireMap = make(map[string]string)
-	m.clearComposerAutocomplete()
-	m.composer.SetValue("")
+	undelivered := failedSend{
+		key:     conversationKey(it.TeamID, it.ChannelID, it.ThreadTS),
+		label:   it.ChannelName,
+		content: m.takeComposer(),
+	}
+	undelivered.content.text = rawVal
 	m.triageReplyFocus = false
 	m.composer.Blur()
 
@@ -483,7 +488,7 @@ func (m *Model) submitTriageReply() (tea.Model, tea.Cmd) {
 				TS:       target.LatestTS,
 			}, nil)
 		}
-		return actionResultMsg{status: "Sent & cleared " + target.ChannelName, err: err, reInbox: true, restoreText: rawVal}
+		return actionResultMsg{status: "Sent & cleared " + target.ChannelName, err: err, reInbox: true, undelivered: &undelivered}
 	}
 	return m, tea.Batch(m.setStatus("Sending to "+target.ChannelName+"…"), advCmd, sendCmd)
 }

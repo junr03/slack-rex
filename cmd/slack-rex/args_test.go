@@ -30,6 +30,11 @@ func TestParseArgs(t *testing.T) {
 		{name: "typo before text is rejected", args: []string{"#eng", "--tread", "1.0", "hi"}, textAfter: 1, wantErr: true},
 		{name: "typo in read is rejected", args: []string{"#eng", "--limt", "4"}, textAfter: noText, wantErr: true},
 		{name: "literal text after --", args: []string{"#eng", "--", "--json", "is a flag"}, textAfter: 1, want: []string{"#eng", "--json", "is a flag"}},
+		{name: "help is never message text", args: []string{"#eng", "--help"}, textAfter: 1, wantErr: true},
+		{name: "short help is never message text", args: []string{"#eng", "-h"}, textAfter: 1, wantErr: true},
+		{name: "help is never a search term", args: []string{"deploy", "--help"}, textAfter: queryText, wantErr: true},
+		{name: "help after text is rejected", args: []string{"#eng", "hi", "--help"}, textAfter: 1, wantErr: true},
+		{name: "literal help after --", args: []string{"#eng", "--", "--help"}, textAfter: 1, want: []string{"#eng", "--help"}},
 		{name: "text with leading dash", args: []string{"#eng", "- item one"}, textAfter: 1, want: []string{"#eng", "- item one"}},
 		{name: "whole message looks like a flag", args: []string{"#eng", "-lol"}, textAfter: 1, want: []string{"#eng", "-lol"}},
 		{name: "unknown dash word inside text", args: []string{"#eng", "run", "git", "--amend"}, textAfter: 1, want: []string{"#eng", "run", "git", "--amend"}},
@@ -60,6 +65,7 @@ func TestParseArgs(t *testing.T) {
 }
 
 // The Homebrew service runs with keep_alive, so an argument the daemon rejects is a crash loop.
+// It must not force auto-update either: that would override the user's setting on every restart.
 func TestDaemonAcceptsHomebrewServiceArgs(t *testing.T) {
 	re := regexp.MustCompile(`run \[opt_bin/"slack-rex", "daemon"([^\]]*)\]`)
 	for _, path := range []string{"../../Formula/slack-rex.rb", "../../scripts/gen-formula.sh"} {
@@ -77,10 +83,15 @@ func TestDaemonAcceptsHomebrewServiceArgs(t *testing.T) {
 				args = append(args, a)
 			}
 		}
-		fs, _ := daemonFlags(flag.ContinueOnError)
+		fs, autoUpdate := daemonFlags(flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
-		if err := fs.Parse(args); err != nil {
-			t.Fatalf("%s runs `daemon %s`: %v", path, strings.Join(args, " "), err)
+		if err := fs.Parse(args); err != nil || *autoUpdate {
+			t.Fatalf("%s runs `daemon %s`: err=%v auto-update=%v", path, strings.Join(args, " "), err, *autoUpdate)
 		}
+	}
+	// Services installed from older formulas still pass the flag.
+	fs, autoUpdate := daemonFlags(flag.ContinueOnError)
+	if err := fs.Parse([]string{"--auto-update"}); err != nil || !*autoUpdate {
+		t.Fatalf("--auto-update: err=%v value=%v", err, *autoUpdate)
 	}
 }

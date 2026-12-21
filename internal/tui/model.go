@@ -165,9 +165,7 @@ type (
 		err            error
 		reload         bool
 		reInbox        bool
-		restoreText    string
-		restoreEditTS  string
-		restoreFiles   []string
+		undelivered    *failedSend // set for sends: where the content goes back to on failure
 	}
 	daemonEventMsg struct {
 		ev rpc.Event
@@ -208,6 +206,7 @@ type (
 		err  error
 	}
 	clipboardImageMsg struct {
+		key  string // conversation the screenshot was pasted in
 		path string
 		err  error
 	}
@@ -329,8 +328,10 @@ type Model struct {
 	msgCacheRev          uint64
 	lastWheelTime        time.Time
 	editingTS            string
-	deleteTarget         *messageTarget // message the open delete confirmation applies to
-	reactTarget          *messageTarget // message the open reaction picker applies to
+	unsent               map[string]unsentMessage // composer content kept per conversation
+	composerLoaded       string                   // draft text last loaded into the composer
+	deleteTarget         *messageTarget           // message the open delete confirmation applies to
+	reactTarget          *messageTarget           // message the open reaction picker applies to
 	pendingFiles         []string
 
 	inlineImages    map[string]*inlineImageState
@@ -500,6 +501,7 @@ func NewModel(opts Options) *Model {
 		presenceByUser:     make(map[string]string),
 		unreadThreadByKey:  make(map[string]store.UnreadThread),
 		draftsByKey:        make(map[string]store.Draft),
+		unsent:             make(map[string]unsentMessage),
 		collapsedSections:  map[string]bool{"OLDER": true},
 		sidebarFilter:      sf,
 		acDismissedAt:      -1,
@@ -763,10 +765,11 @@ func (m *Model) isActiveChannel(teamID, channelID string) bool {
 // Only explicit navigation may call this: async load results must never change the
 // destination, or a late response could redirect a message the user is typing.
 func (m *Model) openConversation(ch store.Channel, threadTS string) {
+	// Unsent text and staged files stay with the conversation they were meant for.
+	m.stashComposer()
 	m.activeChan = &ch
 	m.threadOpen = threadTS != ""
 	m.threadTS = threadTS
-	m.editingTS = ""
 	if m.threadOpen {
 		m.setFocus(focusThread)
 	} else {
@@ -776,6 +779,20 @@ func (m *Model) openConversation(ch store.Channel, threadTS string) {
 	// Swap composer text right away so the previous conversation's text can't be sent here
 	// while history is still loading.
 	m.loadDraftIntoComposer()
+}
+
+// closeThread returns to the channel, leaving any unsent reply with the thread.
+func (m *Model) closeThread() {
+	if m.activeChan != nil {
+		m.openConversation(*m.activeChan, "")
+	} else {
+		m.threadOpen = false
+		m.threadTS = ""
+		m.setFocus(focusTimeline)
+		m.resizeComposer()
+	}
+	m.threadScroll = -1
+	m.threadManualScroll = false
 }
 
 // channelFor returns the cached channel, or a placeholder until its history loads.
@@ -1120,9 +1137,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.PasteMsg:
 		if files := DetectDroppedFiles(msg.Content); len(files) > 0 {
+			if m.triageMode {
+				return m, m.setError("Open the conversation (Enter) to attach files")
+			}
 			m.errLine = ""
-			m.pendingFiles = append(m.pendingFiles, files...)
-			m.setFocus(focusComposer)
+			m.attachFiles(m.activeKey(), files...)
 			m.statusLine = fmt.Sprintf("📎 Attached %d file(s) — add an optional caption and press Enter to upload", len(m.pendingFiles))
 			return m, nil
 		}
@@ -1184,11 +1203,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		activeDraftKey := ""
 		prevActiveDraft := ""
 		if m.activeChan != nil {
-			tts := ""
-			if m.threadOpen {
-				tts = m.threadTS
-			}
-			activeDraftKey = m.activeChan.TeamID + "/" + m.activeChan.ID + "/" + tts
+			activeDraftKey = m.activeKey()
 			if prev, ok := m.draftsByKey[activeDraftKey]; ok {
 				prevActiveDraft = prev.Text
 			}
@@ -1232,7 +1247,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.activeChan != nil {
 			if activeDraftKey != "" {
 				if d, ok := m.draftsByKey[activeDraftKey]; ok && d.Text != "" && d.Text != prevActiveDraft && strings.TrimSpace(m.composer.Value()) == "" && m.editingTS == "" && !m.triageMode {
-					m.composer.SetValue(d.Text)
+					m.setComposerDraft(d.Text)
 					cmds = append(cmds, m.setStatus("✎ Agent staged draft — press i to review & Enter to send"))
 				}
 			}
@@ -1261,7 +1276,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.errLine = ""
 		ch := msg.channel
 		// Whether the timeline already shows this channel (vs. the one we just left).
-		sameChan := m.activeChan != nil && (len(m.messages) == 0 || m.messages[0].ChannelID == "" || m.messages[0].ChannelID == ch.ID)
+		sameChan := m.activeChan != nil && (len(m.messages) == 0 || m.messages[0].ChannelID == "" ||
+			(m.messages[0].ChannelID == ch.ID && (m.messages[0].TeamID == "" || m.messages[0].TeamID == ch.TeamID)))
 		if !sameChan && m.typingChanID != ch.ID {
 			m.typingNotice = ""
 			m.typingChanID = ""
@@ -1442,23 +1458,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case actionResultMsg:
 		if msg.err != nil {
-			restored := false
-			if (msg.restoreText != "" || len(msg.restoreFiles) > 0) && strings.TrimSpace(m.composer.Value()) == "" {
-				if msg.restoreText != "" {
-					m.composer.SetValue(msg.restoreText)
-				}
-				if msg.restoreEditTS != "" {
-					m.editingTS = msg.restoreEditTS
-				}
-				if len(msg.restoreFiles) > 0 {
-					m.pendingFiles = append(m.pendingFiles, msg.restoreFiles...)
-				}
-				m.setFocus(focusComposer)
-				restored = true
-			}
 			errText := msg.err.Error()
-			if restored {
-				errText = "Send failed (message restored): " + errText
+			if msg.undelivered != nil {
+				errText = m.handleFailedSend(*msg.undelivered, msg.err)
 			}
 			return m, m.setError(errText)
 		}
@@ -1529,8 +1531,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.setError(msg.err.Error())
 		}
 		m.errLine = ""
-		m.pendingFiles = append(m.pendingFiles, msg.path)
-		m.setFocus(focusComposer)
+		if !m.attachFiles(msg.key, msg.path) {
+			return m, m.setStatus("📎 Screenshot kept with the conversation you pasted it in")
+		}
 		return m, m.setStatus(fmt.Sprintf("📎 Screenshot attached from clipboard (%s) — press Enter to upload", filepath.Base(msg.path)))
 
 	case customEmojiReadyMsg:
@@ -1898,12 +1901,7 @@ func (m *Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	// 4. Thread pane clicks (when open)
 	if m.threadOpen && m.threadRect.contains(mouse.X, mouse.Y) {
 		if m.threadCloseRect.contains(mouse.X, mouse.Y) && m.opts.ThreadTS == "" {
-			m.threadOpen = false
-			m.threadTS = ""
-			m.threadScroll = -1
-			m.threadManualScroll = false
-			m.setFocus(focusTimeline)
-			m.resizeComposer()
+			m.closeThread()
 			return m, nil
 		}
 		if m.cfg.CopyOnSelect {
@@ -2139,16 +2137,10 @@ func (m *Model) loadDraftIntoComposer() {
 	if m.activeChan == nil || m.editingTS != "" || m.focus == focusComposer || m.triageMode {
 		return
 	}
-	tts := ""
-	if m.threadOpen {
-		tts = m.threadTS
+	if m.composerHasUnsentText() || m.restoreUnsent() {
+		return // never replace what the user typed with a saved draft
 	}
-	key := m.activeChan.TeamID + "/" + m.activeChan.ID + "/" + tts
-	if d, ok := m.draftsByKey[key]; ok {
-		m.composer.SetValue(d.Text)
-	} else {
-		m.composer.SetValue("")
-	}
+	m.setComposerDraft(m.draftsByKey[m.activeKey()].Text)
 }
 
 func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -2240,10 +2232,15 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		switch key {
 		case "esc":
+			wasEditing := m.editingTS != ""
 			m.editingTS = ""
 			m.pendingFiles = nil
 			m.clearComposerAutocomplete()
 			m.setFocus(focusTimeline)
+			if wasEditing {
+				m.setComposerDraft("")
+				m.loadDraftIntoComposer()
+			}
 			return m, nil
 		case "ctrl+o", "alt+e":
 			m.clearComposerAutocomplete()
@@ -2355,12 +2352,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.threadOpen && m.opts.ThreadTS == "" {
-			m.threadOpen = false
-			m.threadTS = ""
-			m.threadScroll = -1
-			m.threadManualScroll = false
-			m.setFocus(focusTimeline)
-			m.resizeComposer()
+			m.closeThread()
 		}
 		return m, nil
 	case "b", "alt+left", "alt+[":
@@ -2567,8 +2559,10 @@ func (m *Model) handleMessageNavKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "e":
 		if sel := m.selectedMessage(); sel != nil {
+			// Staged files or a half-written message must not go out with the edit.
+			m.stashComposer()
 			m.editingTS = sel.TS
-			m.composer.SetValue(sel.Text)
+			m.setComposerDraft(sel.Text)
 			m.setFocus(focusComposer)
 			m.statusLine = "Editing message " + sanitizeTerminalText(sel.TS) + " (Enter saves, Esc cancels)"
 		}
@@ -2759,19 +2753,20 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 	}
 	rawVal := strings.TrimSpace(m.composer.Value())
 	text := m.expandComposerWireTokens(rawVal)
-	m.composerWireMap = make(map[string]string)
-	m.composerWireCounts = make(map[string]int)
 	m.clearComposerAutocomplete()
+	if text == "" && len(m.pendingFiles) == 0 {
+		return m, nil
+	}
 	ch := *m.activeChan
 	tts := ""
 	if m.threadOpen {
 		tts = m.threadTS
 	}
+	// Captured now so a failure is returned to this conversation, wherever the user is by then.
+	undelivered := failedSend{key: m.activeKey(), label: ch.DisplayName, content: m.takeComposer()}
+	undelivered.content.text = rawVal
 
-	if len(m.pendingFiles) > 0 {
-		files := append([]string(nil), m.pendingFiles...)
-		m.pendingFiles = nil
-		m.composer.SetValue("")
+	if files := undelivered.content.files; len(files) > 0 {
 		m.setFocus(focusTimeline)
 		sendingCmd := m.setStatus("Uploading…")
 		return m, tea.Batch(sendingCmd, func() tea.Msg {
@@ -2787,7 +2782,11 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 					FilePath: fp,
 					Comment:  comment,
 				}, nil); err != nil {
-					return actionResultMsg{err: err, restoreText: rawVal, restoreFiles: files[i:]}
+					undelivered.content.files = files[i:]
+					if i > 0 {
+						undelivered.content.text = "" // already posted with the first file
+					}
+					return actionResultMsg{err: err, undelivered: &undelivered}
 				}
 			}
 			label := filepath.Base(files[0])
@@ -2798,14 +2797,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		})
 	}
 
-	if text == "" {
-		return m, nil
-	}
-
-	if m.editingTS != "" {
-		editTS := m.editingTS
-		m.editingTS = ""
-		m.composer.SetValue("")
+	if editTS := undelivered.content.editTS; editTS != "" {
 		m.setFocus(focusTimeline)
 		sendingCmd := m.setStatus("Saving edit…")
 		return m, tea.Batch(sendingCmd, func() tea.Msg {
@@ -2815,12 +2807,11 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				TS:      editTS,
 				Text:    text,
 			}, nil)
-			return actionResultMsg{status: "Edited message", err: err, reload: true, restoreText: rawVal, restoreEditTS: editTS}
+			return actionResultMsg{status: "Edited message", err: err, reload: true, undelivered: &undelivered}
 		})
 	}
 
-	m.composer.SetValue("")
-	draftKey := ch.TeamID + "/" + ch.ID + "/" + tts
+	draftKey := undelivered.key
 	_, hadDraft := m.draftsByKey[draftKey]
 	if hadDraft {
 		delete(m.draftsByKey, draftKey)
@@ -2846,7 +2837,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				ThreadTS: tts,
 			}, nil)
 		}
-		return actionResultMsg{status: "Sent to " + ch.DisplayName, err: err, reload: true, reInbox: true, restoreText: rawVal}
+		return actionResultMsg{status: "Sent to " + ch.DisplayName, err: err, reload: true, reInbox: true, undelivered: &undelivered}
 	})
 }
 
@@ -3093,8 +3084,7 @@ func (m *Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.modal = modalNone
 			m.modalInput.Blur()
 			if files := DetectDroppedFiles(raw); len(files) > 0 {
-				m.pendingFiles = append(m.pendingFiles, files...)
-				m.setFocus(focusComposer)
+				m.attachFiles(m.activeKey(), files...)
 				m.statusLine = fmt.Sprintf("📎 Staged %d file(s) — press Enter to upload", len(m.pendingFiles))
 			} else if raw != "" {
 				m.errLine = "File not found: " + raw
@@ -3384,9 +3374,10 @@ func (m *Model) navigateForward() tea.Cmd {
 }
 
 func (m *Model) pasteClipboardImageCmd() tea.Cmd {
+	key := m.activeKey() // the capture is slow enough for the user to switch channel meanwhile
 	return func() tea.Msg {
 		p, err := SaveClipboardImage()
-		return clipboardImageMsg{path: p, err: err}
+		return clipboardImageMsg{key: key, path: p, err: err}
 	}
 }
 

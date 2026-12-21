@@ -36,12 +36,18 @@ func parseArgs(fs *flag.FlagSet, args []string, textAfter int) ([]string, error)
 		}
 		name, _, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
 		def := fs.Lookup(name)
+		// The flag package handles -h/--help itself, so Lookup doesn't know them.
+		isHelp := def == nil && (name == "h" || name == "help")
 		if inText {
-			if def != nil {
+			if def != nil || isHelp {
 				return nil, fmt.Errorf("%s must come before the message text (or put -- before the text to include it literally)", a)
 			}
 			pos = append(pos, a)
 			continue
+		}
+		if isHelp {
+			flags = append(flags, a) // fs.Parse prints usage
+			break
 		}
 		if def == nil {
 			atText := textAfter >= 0 && len(pos) == textAfter
@@ -49,7 +55,7 @@ func parseArgs(fs *flag.FlagSet, args []string, textAfter int) ([]string, error)
 				pos = append(pos, a) // e.g. a whole message that happens to be "-lol"
 				continue
 			}
-			flags = append(flags, a) // let fs.Parse report it (or handle -h)
+			flags = append(flags, a) // let fs.Parse report it
 			break
 		}
 		flags = append(flags, a)
