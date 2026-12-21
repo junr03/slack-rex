@@ -1,0 +1,88 @@
+name: Advisory AI Review
+
+# Maintainer-triggered advisory review on any PR (safe for external fork PRs:
+# checks out ONLY the trusted base branch to read REVIEW_GUIDELINES.md and fetches
+# the PR diff via GitHub API, never executing untrusted fork code).
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  ai-review:
+    if: >-
+      github.event.issue.pull_request &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+      startsWith(github.event.comment.body, '/review')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout trusted base branch for guidelines
+        uses: actions/checkout@v4
+        with:
+          ref: develop
+
+      - name: Run advisory review against REVIEW_GUIDELINES.md
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GEMINI_API_KEY:-}" ]]; then
+            gh pr comment "$PR_NUMBER" --repo "$REPO" --body \
+              "Advisory AI review skipped: \`GEMINI_API_KEY\` repository secret is not configured. (Or install the Gemini Code Assist GitHub App, which reads \`.gemini/styleguide.md\` automatically without secrets.)"
+            exit 0
+          fi
+
+          gh pr diff "$PR_NUMBER" --repo "$REPO" > /tmp/pr.diff
+          python3 - <<'PY' > /tmp/review_body.md
+          import json, os, urllib.request
+
+          with open(".github/REVIEW_GUIDELINES.md", "r", encoding="utf-8") as f:
+              guidelines = f.read()
+          with open("/tmp/pr.diff", "r", encoding="utf-8", errors="replace") as f:
+              diff = f.read()
+
+          truncated = ""
+          if len(diff) > 120_000:
+              diff = diff[:120_000]
+              truncated = "\n\n*(Note: diff truncated at 120 KB)*"
+
+          prompt = (
+              "You are an advisory code reviewer for slack-rex. Review the PR diff strictly "
+              "against the repository REVIEW_GUIDELINES.md below. Be concise, concrete, and high-signal: "
+              "list only real bugs, security/race regressions, or invariant violations with file/line references. "
+              "If everything conforms cleanly, say so briefly. Never block merges on style nitpicks.\n\n"
+              "=== REVIEW_GUIDELINES.md ===\n"
+              f"{guidelines}\n\n"
+              "=== PR DIFF ===\n"
+              f"{diff}"
+          )
+
+          payload = json.dumps({
+              "contents": [{"parts": [{"text": prompt}]}],
+          }).encode("utf-8")
+
+          url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"
+          req = urllib.request.Request(
+              url,
+              data=payload,
+              headers={
+                  "Content-Type": "application/json",
+                  "x-goog-api-key": os.environ["GEMINI_API_KEY"],
+              },
+          )
+          with urllib.request.urlopen(req, timeout=90) as resp:
+              data = json.loads(resp.read().decode("utf-8"))
+
+          text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+          print("### Automated Advisory Review\n")
+          print(text + truncated)
+          print("\n<sub>Advisory comment only (non-blocking) · Checked against `.github/REVIEW_GUIDELINES.md`</sub>")
+          PY
+
+          gh pr review "$PR_NUMBER" --repo "$REPO" --comment --body-file /tmp/review_body.md
