@@ -10,8 +10,9 @@
 [![Zero Admin Approval](https://img.shields.io/badge/Slack%20Admin%20Approval-Not%20Required-2cbe4e)](#2-authenticate-zero-admin-approval)
 
 <p align="center">
-  <img src="docs/preview.svg" alt="slack-rex 3-pane terminal UI with inline Kitty image, GitHub PR card, Linear links, and thread drawer" width="100%" />
+  <img src="docs/demo.webp" alt="slack-rex demo: GitHub PR card & inline Kitty latency chart, Priority Triage (T), instant SQLite FTS5 Search (/), Agent Draft live send, and Zen Mode (Z)" width="100%" />
 </p>
+<p align="center"><sub>Recorded live with <code>slack-rex --demo</code> — zero login, zero Electron, 38 MB RAM.</sub></p>
 
 ## Why `slack-rex`?
 
