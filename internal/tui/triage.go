@@ -777,7 +777,7 @@ func (m *Model) renderTriageRow(it store.TriageItem, selected bool, width int) (
 		l1 = ansi.Truncate(l1, width, "…")
 	}
 
-	preview := sanitizeTerminalText(it.Preview)
+	preview := singleLinePreviewStr(RenderMrkdwn(it.Preview, m.userByID, m.channelByID, false), maxInt(16, width))
 	author := sanitizeTerminalText(it.Author)
 	if it.DraftText != "" {
 		preview = "🤖 Draft: " + singleLinePreviewStr(sanitizeTerminalText(it.DraftText), width-12)
