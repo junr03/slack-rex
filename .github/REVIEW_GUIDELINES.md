@@ -24,7 +24,7 @@ Automated reviews should be **advisory (`COMMENT` only)** — flag real bugs, se
   - Keep `rex.Hyperlink` restricted to control-free `http`, `https`, and `mailto` URLs.
   - Only auto-open attachments matching `safePreviewExts`, and pass `--` / reject targets starting with `-` in `rex.Open`.
   - Keep clipboard image capture in user-private temp dirs with `os.CreateTemp` (`O_EXCL`).
-  - Shell-quote interpolated IDs and keep `<untrusted_slack_transcript>` framing in Agent Handoff briefs.
+  - Shell-quote interpolated IDs and keep all Slack-controlled text (names and links included) inside the randomly delimited `<untrusted_slack_transcript id=…>` block in Agent Handoff briefs, never in the initial prompt.
 - **Privacy & updater (`internal/embed`, `internal/updater`):**
   - `auto` semantic search must remain local Ollama only; external cloud providers (`openai`, `gemini`) require explicit opt-in, and API keys must go in headers (`x-goog-api-key`), never URL query strings.
   - Preserve SHA-256 + Ed25519 signature verification (`checksums.txt.sig`) in `internal/updater`.

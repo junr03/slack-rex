@@ -112,6 +112,11 @@ jobs:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           set -euo pipefail
+          # install.sh refuses unsigned releases, so never publish one it can't verify.
+          if [[ -n "${RELEASE_PUBLIC_KEY:-}" ]]; then
+            [[ -n "${RELEASE_SIGNING_KEY:-}" ]] || { echo "::error::RELEASE_SIGNING_KEY is not set"; exit 1; }
+            grep -qF "RELEASE_PUBLIC_KEY=\"${RELEASE_PUBLIC_KEY}\"" install.sh || { echo "::error::install.sh pins a different RELEASE_PUBLIC_KEY"; exit 1; }
+          fi
           mkdir -p dist
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           LDFLAGS="-s -w -X github.com/kvkenyon/slack-rex/internal/version.Version=${TAG} -X github.com/kvkenyon/slack-rex/internal/version.Commit=${GITHUB_SHA} -X github.com/kvkenyon/slack-rex/internal/version.Date=${BUILD_DATE}"
@@ -131,6 +136,7 @@ jobs:
           (cd dist && sha256sum *.tar.gz > checksums.txt)
           if [[ -n "${RELEASE_SIGNING_KEY:-}" ]]; then
             go run scripts/sign-release.go sign dist/checksums.txt dist/checksums.txt.sig
+            go run scripts/sign-release.go sign-ssh dist/checksums.txt dist/checksums.txt.sshsig
           fi
           sh scripts/gen-formula.sh "$TAG" dist/checksums.txt dist/slack-rex.rb
 

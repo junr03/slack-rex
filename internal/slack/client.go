@@ -31,6 +31,7 @@ type Client struct {
 	cookie     string
 	baseURL    string
 	httpClient *http.Client
+	fileClient *http.Client // attachment downloads, whose URLs come from message content
 
 	mu       sync.Mutex
 	lastCall time.Time
@@ -48,6 +49,7 @@ func NewClient(teamID, token, cookie string) *Client {
 		cookie:     cookie,
 		baseURL:    defaultBaseURL,
 		httpClient: &http.Client{Timeout: 25 * time.Second, Transport: tr},
+		fileClient: &http.Client{Timeout: 25 * time.Second, Transport: newPublicTransport(tr)},
 		minGap:     120 * time.Millisecond, // gentle client-side pacing
 	}
 }
@@ -63,6 +65,7 @@ func (c *Client) SetBaseURL(u string) {
 // SetHTTPClient overrides the underlying HTTP client (useful for tests/custom transports).
 func (c *Client) SetHTTPClient(hc *http.Client) {
 	c.httpClient = hc
+	c.fileClient = hc
 }
 
 // Token returns the xoxc token.
@@ -1237,9 +1240,9 @@ func (c *Client) UploadFile(ctx context.Context, channelID, threadTS, filePath, 
 	return urlResp.FileID, nil
 }
 
-func isSlackAuthHost(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	if err != nil {
+// isSlackAuthURL reports whether session credentials may be sent to u.
+func isSlackAuthURL(u *url.URL) bool {
+	if u.Scheme != "https" {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
@@ -1249,7 +1252,8 @@ func isSlackAuthHost(rawURL string) bool {
 const maxDownloadFileSize = 100 << 20 // 100 MiB safety cap for attachment downloads
 
 // DownloadFile downloads a Slack file or public CDN image URL to destPath.
-// Session credentials are sent only to *.slack.com hosts, and response size is capped.
+// Session credentials are sent only to *.slack.com hosts over HTTPS, and response size is capped.
+// Because message senders choose these URLs, plain HTTP and private network addresses are refused.
 func (c *Client) DownloadFile(ctx context.Context, rawURL, destPath string) error {
 	dir := filepath.Dir(destPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -1259,12 +1263,17 @@ func (c *Client) DownloadFile(ctx context.Context, rawURL, destPath string) erro
 	if err != nil {
 		return err
 	}
-	if isSlackAuthHost(rawURL) {
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("download %s: only https URLs are allowed", rawURL)
+	}
+	if isSlackAuthURL(req.URL) {
 		c.applyHeaders(req)
 	} else {
 		req.Header.Set("User-Agent", UserAgent())
 	}
-	resp, err := c.httpClient.Do(req)
+	fc := *c.fileClient
+	fc.CheckRedirect = checkDownloadRedirect
+	resp, err := fc.Do(req)
 	if err != nil {
 		return err
 	}
