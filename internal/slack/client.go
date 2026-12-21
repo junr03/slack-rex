@@ -108,6 +108,12 @@ func isAuthError(code string) bool {
 	return false
 }
 
+// isRepeatable reports whether a method can safely be retried when we can't tell if Slack
+// already processed it. Repeating these would post a second message or file.
+func isRepeatable(method string) bool {
+	return method != "chat.postMessage" && method != "files.completeUploadExternal"
+}
+
 func isRetryableTransportErr(err error) bool {
 	if err == nil {
 		return false
@@ -129,6 +135,10 @@ func (c *Client) postForm(ctx context.Context, method string, params url.Values,
 		params = url.Values{}
 	}
 	endpoint := c.baseURL + method
+	if !isRepeatable(method) {
+		// These get no retry below, so don't risk them on a stale keep-alive connection.
+		c.httpClient.CloseIdleConnections()
+	}
 
 	for attempt := 0; attempt < 4; attempt++ {
 		if err := c.pace(ctx); err != nil {
@@ -144,17 +154,20 @@ func (c *Client) postForm(ctx context.Context, method string, params url.Values,
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
 			// Retry transient stale keep-alive / connection reset errors after closing idle sockets.
-			if attempt < 2 && ctx.Err() == nil && isRetryableTransportErr(err) {
+			if attempt < 2 && ctx.Err() == nil && isRepeatable(method) && isRetryableTransportErr(err) {
 				c.httpClient.CloseIdleConnections()
 				time.Sleep(time.Duration(attempt+1) * 250 * time.Millisecond)
 				continue
+			}
+			if !isRepeatable(method) && isRetryableTransportErr(err) {
+				return fmt.Errorf("slack %s: connection lost, so it may already have been delivered (check before resending): %w", method, err)
 			}
 			return fmt.Errorf("slack %s: %w", method, err)
 		}
 		body, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if readErr != nil {
-			if attempt < 2 && ctx.Err() == nil && method != "chat.postMessage" {
+			if attempt < 2 && ctx.Err() == nil && isRepeatable(method) {
 				c.httpClient.CloseIdleConnections()
 				time.Sleep(time.Duration(attempt+1) * 250 * time.Millisecond)
 				continue
@@ -179,7 +192,7 @@ func (c *Client) postForm(ctx context.Context, method string, params url.Values,
 			}
 		}
 
-		if resp.StatusCode >= 500 && attempt < 2 && method != "chat.postMessage" {
+		if resp.StatusCode >= 500 && attempt < 2 && isRepeatable(method) {
 			t := time.NewTimer(time.Duration(attempt+1) * 500 * time.Millisecond)
 			select {
 			case <-ctx.Done():

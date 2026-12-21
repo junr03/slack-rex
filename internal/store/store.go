@@ -831,7 +831,87 @@ func formatMPIMDisplay(name, purpose, selfHandle string, byHandle map[string]Use
 	return strings.Join(names, ", ")
 }
 
-// ResolveChannel resolves a channel by ID, #name, @username, or display name.
+// ResolveChannelExact resolves the destination of an operation that sends or changes something.
+// Unlike ResolveChannel it never guesses: only a full ID, name, or DM handle/name matches, a
+// leading # or @ restricts the kind, and a query matching several conversations is an error.
+func (s *Store) ResolveChannelExact(teamID, query string) (Channel, error) {
+	chans, err := s.ListChannels(teamID)
+	if err != nil {
+		return Channel{}, err
+	}
+	q := strings.TrimSpace(query)
+	bare := strings.ToLower(strings.TrimLeft(q, "#@"))
+	if bare == "" {
+		return Channel{}, errors.New("channel is required")
+	}
+
+	var matches []Channel
+	for _, c := range chans {
+		if c.ID == q {
+			matches = append(matches, c)
+		}
+	}
+	if len(matches) == 0 {
+		users, err := s.ListUsers(teamID)
+		if err != nil {
+			return Channel{}, err
+		}
+		userByKey := make(map[string]User, len(users))
+		for _, u := range users {
+			userByKey[u.TeamID+"/"+u.ID] = u
+		}
+		for _, c := range chans {
+			direct := c.Kind == "dm" || c.Kind == "mpim"
+			if (q[0] == '#' && direct) || (q[0] == '@' && !direct) {
+				continue
+			}
+			names := []string{c.Name, strings.TrimLeft(c.DisplayName, "#@")}
+			if c.Kind == "dm" {
+				u := userByKey[c.TeamID+"/"+c.DMUserID]
+				names = append(names, u.Name, u.DisplayName, u.RealName)
+			}
+			for _, n := range names {
+				if strings.ToLower(n) == bare {
+					matches = append(matches, c)
+					break
+				}
+			}
+		}
+	}
+
+	describe := func(list []Channel) string {
+		const maxShown = 8
+		names := make([]string, 0, len(list))
+		for i, c := range list {
+			if i == maxShown {
+				names = append(names, "…")
+				break
+			}
+			names = append(names, fmt.Sprintf("%s (%s, team %s)", c.DisplayName, c.ID, c.TeamID))
+		}
+		return strings.Join(names, ", ")
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		var similar []Channel
+		for _, c := range chans {
+			if strings.Contains(strings.ToLower(c.DisplayName), bare) || strings.Contains(strings.ToLower(c.Name), bare) {
+				similar = append(similar, c)
+			}
+		}
+		if len(similar) > 0 {
+			return Channel{}, fmt.Errorf("no channel exactly named %q; did you mean: %s", query, describe(similar))
+		}
+		return Channel{}, fmt.Errorf("channel %q not found", query)
+	default:
+		return Channel{}, fmt.Errorf("ambiguous channel %q; pass a channel ID and team: %s", query, describe(matches))
+	}
+}
+
+// ResolveChannel resolves a channel by ID, #name, @username, or display name, falling back to a
+// unique partial match. Use it for reads only; see ResolveChannelExact for writes.
 func (s *Store) ResolveChannel(teamID, query string) (Channel, error) {
 	chans, err := s.ListChannels(teamID)
 	if err != nil {

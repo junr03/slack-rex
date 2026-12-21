@@ -55,8 +55,13 @@ func (m *Model) enterTriageMode() tea.Cmd {
 func (m *Model) exitTriageMode() {
 	m.triageMode = false
 	m.triageReplyFocus = false
+	if m.focus == focusComposer {
+		m.setFocus(focusTimeline)
+	}
 	m.composer.Blur()
 	m.clearComposerAutocomplete()
+	// Drop the triage item's draft so it can't be sent to the active channel.
+	m.loadDraftIntoComposer()
 }
 
 func (m *Model) loadTriageCmd() tea.Cmd {
@@ -173,10 +178,29 @@ func (m *Model) handleTriageLoaded(msg triageLoadedMsg) tea.Cmd {
 		return m.setError("Triage load failed: " + msg.err.Error())
 	}
 	prevKey := ""
+	var replyingTo *store.TriageItem
 	if cur := m.selectedTriageItem(); cur != nil {
 		prevKey = cur.Key()
+		if m.triageReplyFocus {
+			it := *cur
+			replyingTo = &it
+		}
 	}
 	m.triageItems = msg.items
+	if replyingTo != nil {
+		// Keep the recipient queued while a reply is being typed, even if the item was just
+		// read elsewhere; otherwise the reply would silently go to whoever is next.
+		found := false
+		for _, it := range m.triageItems {
+			if it.Key() == prevKey {
+				found = true
+				break
+			}
+		}
+		if !found {
+			m.triageItems = append([]store.TriageItem{*replyingTo}, m.triageItems...)
+		}
+	}
 	if len(m.triageItems) == 0 {
 		m.triageIdx = 0
 		m.triagePreviewKey = ""

@@ -53,6 +53,9 @@ slack-rex channels --json
 slack-rex draft set --source agent "#engineering" "Looks good to me — I'll merge once CI finishes."
 slack-rex draft set --source agent --thread 1700001000.000100 "#engineering" "Verified the fix locally, PR incoming."
 
+# Writes need the exact channel/DM name or ID (partial names are rejected). If a name exists in
+# several workspaces, pass the channel ID with --team. Put flags before the message text.
+
 # 8. List currently staged drafts
 slack-rex drafts --json
 ```

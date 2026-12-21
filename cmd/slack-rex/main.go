@@ -321,8 +321,15 @@ func runAuth(paths config.Paths, args []string) {
 		termtext.Sanitize(creds.UserName), termtext.Sanitize(creds.UserID))
 }
 
+func daemonFlags(onError flag.ErrorHandling) (fs *flag.FlagSet, autoUpdate *bool) {
+	fs = flag.NewFlagSet("daemon", onError)
+	// The Homebrew service definition (Formula/slack-rex.rb) passes this flag.
+	autoUpdate = fs.Bool("auto-update", false, "Install new releases automatically (same as the auto_update setting)")
+	return fs, autoUpdate
+}
+
 func runDaemon(paths config.Paths, args []string) {
-	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
+	fs, autoUpdate := daemonFlags(flag.ExitOnError)
 	_ = fs.Parse(args)
 
 	if err := paths.EnsureDirs(); err != nil {
@@ -331,6 +338,9 @@ func runDaemon(paths config.Paths, args []string) {
 	cfg, err := config.Load(paths.ConfigPath)
 	if err != nil {
 		fatal(err)
+	}
+	if *autoUpdate {
+		cfg.AutoUpdate = true
 	}
 	st, err := store.Open(paths.DBPath)
 	if err != nil {
@@ -606,12 +616,12 @@ func runRead(paths config.Paths, args []string) {
 	limit := fs.Int("limit", 30, "Number of messages")
 	refresh := fs.Bool("refresh", false, "Force fetch fresh history from Slack")
 	asJSON := fs.Bool("json", false, "Output JSON")
-	_ = fs.Parse(args)
+	pos := mustParseArgs(fs, args, noText)
 
-	if fs.NArg() < 1 {
+	if len(pos) < 1 {
 		fatal(fmt.Errorf("usage: slack-rex read [--thread TS] [--limit N] [--json] <channel>"))
 	}
-	target := fs.Arg(0)
+	target := pos[0]
 
 	cl := rpc.NewClient(paths.SocketPath)
 	var res rpc.MessagesResult
@@ -654,13 +664,13 @@ func runSend(paths config.Paths, args []string, isReply bool) {
 	threadTS := fs.String("thread", "", "Thread timestamp to reply in")
 	broadcast := fs.Bool("broadcast", false, "Also send thread reply to channel")
 	asJSON := fs.Bool("json", false, "Output JSON")
-	_ = fs.Parse(args)
+	pos := mustParseArgs(fs, args, 1)
 
-	if fs.NArg() < 2 {
+	if len(pos) < 2 {
 		fatal(fmt.Errorf("usage: slack-rex %s [--thread TS] <channel> <message...>", name))
 	}
-	target := fs.Arg(0)
-	text := strings.Join(fs.Args()[1:], " ")
+	target := pos[0]
+	text := strings.Join(pos[1:], " ")
 
 	cl := rpc.NewClient(paths.SocketPath)
 	var msg store.Message
@@ -684,17 +694,17 @@ func runReact(paths config.Paths, args []string) {
 	fs := flag.NewFlagSet("react", flag.ExitOnError)
 	team := fs.String("team", "", "Workspace team ID")
 	remove := fs.Bool("remove", false, "Remove reaction instead of adding")
-	_ = fs.Parse(args)
+	pos := mustParseArgs(fs, args, noText)
 
-	if fs.NArg() < 3 {
+	if len(pos) < 3 {
 		fatal(fmt.Errorf("usage: slack-rex react [--remove] <channel> <ts> <emoji>"))
 	}
 	cl := rpc.NewClient(paths.SocketPath)
 	if err := cl.Call(context.Background(), "react", rpc.ReactParams{
 		TeamID:  *team,
-		Channel: fs.Arg(0),
-		TS:      fs.Arg(1),
-		Emoji:   fs.Arg(2),
+		Channel: pos[0],
+		TS:      pos[1],
+		Emoji:   pos[2],
 		Remove:  *remove,
 	}, nil); err != nil {
 		fatal(err)
@@ -706,15 +716,15 @@ func runMarkRead(paths config.Paths, args []string) {
 	fs := flag.NewFlagSet("mark-read", flag.ExitOnError)
 	team := fs.String("team", "", "Workspace team ID")
 	ts := fs.String("ts", "", "Message timestamp (defaults to latest)")
-	_ = fs.Parse(args)
+	pos := mustParseArgs(fs, args, noText)
 
-	if fs.NArg() < 1 {
+	if len(pos) < 1 {
 		fatal(fmt.Errorf("usage: slack-rex mark-read [--ts TS] <channel>"))
 	}
 	cl := rpc.NewClient(paths.SocketPath)
 	if err := cl.Call(context.Background(), "mark_read", rpc.MarkReadParams{
 		TeamID:    *team,
-		Channel:   fs.Arg(0),
+		Channel:   pos[0],
 		TS:        *ts,
 		Immediate: true,
 	}, nil); err != nil {
@@ -727,23 +737,23 @@ func runMute(paths config.Paths, args []string) {
 	fs := flag.NewFlagSet("mute", flag.ExitOnError)
 	team := fs.String("team", "", "Workspace team ID")
 	unmute := fs.Bool("unmute", false, "Unmute channel instead of muting")
-	_ = fs.Parse(args)
+	pos := mustParseArgs(fs, args, noText)
 
-	if fs.NArg() < 1 {
+	if len(pos) < 1 {
 		fatal(fmt.Errorf("usage: slack-rex mute [--unmute] <channel>"))
 	}
 	cl := rpc.NewClient(paths.SocketPath)
 	if err := cl.Call(context.Background(), "mute", rpc.MuteParams{
 		TeamID:  *team,
-		Channel: fs.Arg(0),
+		Channel: pos[0],
 		Muted:   !*unmute,
 	}, nil); err != nil {
 		fatal(err)
 	}
 	if *unmute {
-		fmt.Printf("Unmuted %s\n", fs.Arg(0))
+		fmt.Printf("Unmuted %s\n", pos[0])
 	} else {
-		fmt.Printf("Muted %s\n", fs.Arg(0))
+		fmt.Printf("Muted %s\n", pos[0])
 	}
 }
 
@@ -754,12 +764,12 @@ func runSearch(paths config.Paths, args []string) {
 	mode := fs.String("mode", "", "Search mode: hybrid | local | semantic | remote")
 	remote := fs.Bool("remote", false, "Query Slack server search API instead of local cache")
 	asJSON := fs.Bool("json", false, "Output JSON")
-	_ = fs.Parse(args)
+	pos := mustParseArgs(fs, args, queryText)
 
-	if fs.NArg() < 1 {
+	if len(pos) < 1 {
 		fatal(fmt.Errorf("usage: slack-rex search [--mode hybrid|local|semantic|remote] [--remote] [--json] <query...>"))
 	}
-	q := strings.Join(fs.Args(), " ")
+	q := strings.Join(pos, " ")
 	cl := rpc.NewClient(paths.SocketPath)
 	var msgs []store.Message
 	if err := cl.Call(context.Background(), "search", rpc.SearchParams{
@@ -788,18 +798,18 @@ func runUpload(paths config.Paths, args []string) {
 	team := fs.String("team", "", "Workspace team ID")
 	threadTS := fs.String("thread", "", "Thread timestamp")
 	comment := fs.String("comment", "", "Optional message comment")
-	_ = fs.Parse(args)
+	pos := mustParseArgs(fs, args, noText)
 
-	if fs.NArg() < 2 {
+	if len(pos) < 2 {
 		fatal(fmt.Errorf("usage: slack-rex upload [--thread TS] [--comment TEXT] <channel> <file-path>"))
 	}
 	cl := rpc.NewClient(paths.SocketPath)
 	var res map[string]string
 	if err := cl.Call(context.Background(), "upload", rpc.UploadParams{
 		TeamID:   *team,
-		Channel:  fs.Arg(0),
+		Channel:  pos[0],
 		ThreadTS: *threadTS,
-		FilePath: fs.Arg(1),
+		FilePath: pos[1],
 		Comment:  *comment,
 	}, &res); err != nil {
 		fatal(err)
@@ -808,22 +818,26 @@ func runUpload(paths config.Paths, args []string) {
 }
 
 func runDraft(paths config.Paths, args []string) {
+	// `draft set <channel> <text>` is an alias for `draft <channel> <text>`.
+	if len(args) > 0 && args[0] == "set" {
+		args = args[1:]
+	}
 	fs := flag.NewFlagSet("draft", flag.ExitOnError)
 	team := fs.String("team", "", "Workspace team ID")
 	threadTS := fs.String("thread", "", "Thread timestamp")
 	source := fs.String("source", "agent", "Draft author: user or agent")
 	del := fs.Bool("delete", false, "Delete draft instead of saving")
 	asJSON := fs.Bool("json", false, "Output JSON")
-	_ = fs.Parse(args)
+	pos := mustParseArgs(fs, args, 1)
 
-	if fs.NArg() < 1 {
-		fatal(fmt.Errorf("usage: slack-rex draft [--thread TS] [--source agent|user] <channel> <text...>"))
+	if len(pos) < 1 {
+		fatal(fmt.Errorf("usage: slack-rex draft [set] [--thread TS] [--source agent|user] <channel> <text...>"))
 	}
 	cl := rpc.NewClient(paths.SocketPath)
 	if *del {
 		if err := cl.Call(context.Background(), "draft_delete", rpc.DraftDeleteParams{
 			TeamID:   *team,
-			Channel:  fs.Arg(0),
+			Channel:  pos[0],
 			ThreadTS: *threadTS,
 		}, nil); err != nil {
 			fatal(err)
@@ -831,15 +845,15 @@ func runDraft(paths config.Paths, args []string) {
 		fmt.Println("Draft deleted")
 		return
 	}
-	if fs.NArg() < 2 {
+	if len(pos) < 2 {
 		fatal(fmt.Errorf("draft text is required"))
 	}
 	var d store.Draft
 	if err := cl.Call(context.Background(), "draft_set", rpc.DraftSetParams{
 		TeamID:   *team,
-		Channel:  fs.Arg(0),
+		Channel:  pos[0],
 		ThreadTS: *threadTS,
-		Text:     strings.Join(fs.Args()[1:], " "),
+		Text:     strings.Join(pos[1:], " "),
 		Source:   *source,
 	}, &d); err != nil {
 		fatal(err)
