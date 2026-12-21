@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	demoTeamID   = "T_DEMO"
+	demoTeamID   = "T01DEMO"
 	demoTeamName = "Acme Engineering"
-	demoSelfID   = "U_ALEX"
+	demoSelfID   = "U01ALEX"
 	demoSelfName = "alex"
 )
 
@@ -89,11 +89,11 @@ func Start(parent context.Context) (*Server, error) {
 		cfg:        cfg,
 		assets:     assets,
 		presence: map[string]string{
-			demoTeamID + "/U_ALEX":  "active",
-			demoTeamID + "/U_MAYA":  "active",
-			demoTeamID + "/U_SAM":   "active",
-			demoTeamID + "/U_ELENA": "away",
-			demoTeamID + "/U_BOT":   "active",
+			demoTeamID + "/U01ALEX":  "active",
+			demoTeamID + "/U01MAYA":  "active",
+			demoTeamID + "/U01SAM":   "active",
+			demoTeamID + "/U01ELENA": "away",
+			demoTeamID + "/U01BOT":   "active",
 		},
 	}
 	s.rpcServer = rpc.NewServer(s.socketPath, s.handleRPC)
@@ -164,11 +164,11 @@ func seedDemoWorkspace(st *store.Store) error {
 	}
 
 	if err := st.UpsertUsers([]store.User{
-		{TeamID: demoTeamID, ID: "U_ALEX", Name: "alex", RealName: "Alex Rivera", DisplayName: "Alex", Title: "Staff Engineer", AvatarURL: "https://demo.slack-rex.local/avatars/alex.png"},
-		{TeamID: demoTeamID, ID: "U_MAYA", Name: "maya", RealName: "Maya Lin", DisplayName: "Maya Lin", Title: "Infrastructure Lead", StatusEmoji: ":rocket:", StatusText: "Shipping v0.6", AvatarURL: "https://demo.slack-rex.local/avatars/maya.png"},
-		{TeamID: demoTeamID, ID: "U_SAM", Name: "sam", RealName: "Sam Patel", DisplayName: "Sam", Title: "Systems Engineer", AvatarURL: "https://demo.slack-rex.local/avatars/sam.png"},
-		{TeamID: demoTeamID, ID: "U_ELENA", Name: "elena", RealName: "Elena Novak", DisplayName: "Elena", Title: "Design Lead", AvatarURL: "https://demo.slack-rex.local/avatars/elena.png"},
-		{TeamID: demoTeamID, ID: "U_BOT", Name: "deploy-bot", RealName: "Deploy Bot", DisplayName: "Deploy Bot", IsBot: true, AvatarURL: "https://demo.slack-rex.local/avatars/bot.png"},
+		{TeamID: demoTeamID, ID: "U01ALEX", Name: "alex", RealName: "Alex Rivera", DisplayName: "Alex", Title: "Staff Engineer", AvatarURL: "https://demo.slack-rex.local/avatars/alex.png"},
+		{TeamID: demoTeamID, ID: "U01MAYA", Name: "maya", RealName: "Maya Lin", DisplayName: "Maya Lin", Title: "Infrastructure Lead", StatusEmoji: ":rocket:", StatusText: "Shipping v0.6", AvatarURL: "https://demo.slack-rex.local/avatars/maya.png"},
+		{TeamID: demoTeamID, ID: "U01SAM", Name: "sam", RealName: "Sam Patel", DisplayName: "Sam", Title: "Systems Engineer", AvatarURL: "https://demo.slack-rex.local/avatars/sam.png"},
+		{TeamID: demoTeamID, ID: "U01ELENA", Name: "elena", RealName: "Elena Novak", DisplayName: "Elena", Title: "Design Lead", AvatarURL: "https://demo.slack-rex.local/avatars/elena.png"},
+		{TeamID: demoTeamID, ID: "U01BOT", Name: "deploy-bot", RealName: "Deploy Bot", DisplayName: "Deploy Bot", IsBot: true, AvatarURL: "https://demo.slack-rex.local/avatars/bot.png"},
 	}); err != nil {
 		return err
 	}
@@ -194,13 +194,13 @@ func seedDemoWorkspace(st *store.Store) error {
 	tsGen1 := demoTS(now, 5*time.Hour, 900)
 
 	if err := st.UpsertChannels([]store.Channel{
-		{TeamID: demoTeamID, ID: "C_DEPLOY", Name: "deployments", Kind: "channel", IsMember: true, Topic: "Production rollouts, release checksums & latency dashboards", LatestTS: tsDep3, UnreadCount: 2, MentionCount: 1},
-		{TeamID: demoTeamID, ID: "C_INCIDENTS", Name: "incidents", Kind: "channel", IsMember: true, Topic: "Live alerts & postmortems — zero-downtime target", LatestTS: tsInc2, UnreadCount: 1, MentionCount: 1},
-		{TeamID: demoTeamID, ID: "C_ENG", Name: "engineering", Kind: "channel", IsMember: true, Topic: "Architecture, Go perf, SQLite FTS5 & terminal tooling", LatestTS: tsEng3, UnreadCount: 2, MentionCount: 0},
-		{TeamID: demoTeamID, ID: "D_MAYA", Name: "maya", Kind: "dm", IsMember: true, DMUserID: "U_MAYA", LatestTS: tsMaya2, UnreadCount: 1, MentionCount: 0},
-		{TeamID: demoTeamID, ID: "D_SAM", Name: "sam", Kind: "dm", IsMember: true, DMUserID: "U_SAM", LatestTS: tsSam1, UnreadCount: 0, MentionCount: 0},
-		{TeamID: demoTeamID, ID: "C_DESIGN", Name: "design", Kind: "channel", IsMember: true, Topic: "TUI themes, layout polish & typography", LatestTS: tsDes1, UnreadCount: 0, MentionCount: 0},
-		{TeamID: demoTeamID, ID: "C_GENERAL", Name: "general", Kind: "channel", IsMember: true, Topic: "Company updates & demos", LatestTS: tsGen1, UnreadCount: 0, MentionCount: 0},
+		{TeamID: demoTeamID, ID: "C01DEPLOY", Name: "deployments", Kind: "channel", IsMember: true, Topic: "Production rollouts, release checksums & latency dashboards", LatestTS: tsDep3, UnreadCount: 2, MentionCount: 1},
+		{TeamID: demoTeamID, ID: "C01INCIDENTS", Name: "incidents", Kind: "channel", IsMember: true, Topic: "Live alerts & postmortems — zero-downtime target", LatestTS: tsInc2, UnreadCount: 1, MentionCount: 1},
+		{TeamID: demoTeamID, ID: "C01ENG", Name: "engineering", Kind: "channel", IsMember: true, Topic: "Architecture, Go perf, SQLite FTS5 & terminal tooling", LatestTS: tsEng3, UnreadCount: 2, MentionCount: 0},
+		{TeamID: demoTeamID, ID: "D01MAYA", Name: "maya", Kind: "dm", IsMember: true, DMUserID: "U01MAYA", LatestTS: tsMaya2, UnreadCount: 1, MentionCount: 0},
+		{TeamID: demoTeamID, ID: "D01SAM", Name: "sam", Kind: "dm", IsMember: true, DMUserID: "U01SAM", LatestTS: tsSam1, UnreadCount: 0, MentionCount: 0},
+		{TeamID: demoTeamID, ID: "C01DESIGN", Name: "design", Kind: "channel", IsMember: true, Topic: "TUI themes, layout polish & typography", LatestTS: tsDes1, UnreadCount: 0, MentionCount: 0},
+		{TeamID: demoTeamID, ID: "C01GENERAL", Name: "general", Kind: "channel", IsMember: true, Topic: "Company updates & demos", LatestTS: tsGen1, UnreadCount: 0, MentionCount: 0},
 	}); err != nil {
 		return err
 	}
@@ -208,7 +208,7 @@ func seedDemoWorkspace(st *store.Store) error {
 	messages := []store.Message{
 		// #deployments — PR card + live inline latency chart + thread replies
 		{
-			TeamID: demoTeamID, ChannelID: "C_DEPLOY", TS: tsDep1, UserID: "U_BOT", Username: "GitHub",
+			TeamID: demoTeamID, ChannelID: "C01DEPLOY", TS: tsDep1, UserID: "U01BOT", Username: "GitHub",
 			Text: "Merged release PR into `main` — signed binary artifacts published.",
 			Attachments: []store.Attachment{
 				{
@@ -228,11 +228,11 @@ func seedDemoWorkspace(st *store.Store) error {
 			Reactions: []store.Reaction{{Name: "rocket", Count: 4}, {Name: "white_check_mark", Count: 3}},
 		},
 		{
-			TeamID: demoTeamID, ChannelID: "C_DEPLOY", TS: tsDep2, UserID: "U_MAYA",
+			TeamID: demoTeamID, ChannelID: "C01DEPLOY", TS: tsDep2, UserID: "U01MAYA",
 			Text: "Look at the p99 latency drop right after switching the search index to pure-Go SQLite FTS5 :chart_with_downwards_trend:\nPress `v` on this message to zoom fullscreen!",
 			Files: []store.FileAttachment{
 				{
-					ID:                 "F_CHART_1",
+					ID:                 "F01CHART1",
 					Name:               "deploy-latency.png",
 					Title:              "p99 Latency: 412ms -> 18ms (-95%)",
 					Mimetype:           "image/png",
@@ -248,24 +248,24 @@ func seedDemoWorkspace(st *store.Store) error {
 			Reactions: []store.Reaction{{Name: "fire", Count: 5}, {Name: "eyes", Count: 2}},
 		},
 		{
-			TeamID: demoTeamID, ChannelID: "C_DEPLOY", TS: tsDep3, UserID: "U_SAM",
-			Text:        "<@U_ALEX> canary looks rock solid — zero race warnings and memory stayed flat at 38 MB. Ready to announce in <#C_GENERAL|general>?",
+			TeamID: demoTeamID, ChannelID: "C01DEPLOY", TS: tsDep3, UserID: "U01SAM",
+			Text:        "<@U01ALEX> canary looks rock solid — zero race warnings and memory stayed flat at 38 MB. Ready to announce in <#C01GENERAL|general>?",
 			ReplyCount:  2,
 			LatestReply: tsDepReply2,
 			Reactions:   []store.Reaction{{Name: "thumbsup", Count: 2}},
 		},
 		{
-			TeamID: demoTeamID, ChannelID: "C_DEPLOY", TS: tsDepReply1, ThreadTS: tsDep3, UserID: "U_ALEX",
+			TeamID: demoTeamID, ChannelID: "C01DEPLOY", TS: tsDepReply1, ThreadTS: tsDep3, UserID: "U01ALEX",
 			Text: "Awesome, checking the Ed25519 signature on `checksums.txt.sig` now!",
 		},
 		{
-			TeamID: demoTeamID, ChannelID: "C_DEPLOY", TS: tsDepReply2, ThreadTS: tsDep3, UserID: "U_MAYA",
+			TeamID: demoTeamID, ChannelID: "C01DEPLOY", TS: tsDepReply2, ThreadTS: tsDep3, UserID: "U01MAYA",
 			Text: "Verified on macOS arm64 + Linux amd64 — `slack-rex update --force` swapped cleanly in 1.2s :tada:",
 		},
 
 		// #incidents — Sentry-style danger card + @mention
 		{
-			TeamID: demoTeamID, ChannelID: "C_INCIDENTS", TS: tsInc1, UserID: "U_BOT", Username: "Sentry",
+			TeamID: demoTeamID, ChannelID: "C01INCIDENTS", TS: tsInc1, UserID: "U01BOT", Username: "Sentry",
 			Text: "Alert resolved automatically after connection pool fix.",
 			Attachments: []store.Attachment{
 				{
@@ -282,46 +282,46 @@ func seedDemoWorkspace(st *store.Store) error {
 			},
 		},
 		{
-			TeamID: demoTeamID, ChannelID: "C_INCIDENTS", TS: tsInc2, UserID: "U_MAYA",
-			Text: "<@U_ALEX> added a regression test covering 200+ filtered messages so this can never regress. Can you give the postmortem a quick glance?",
+			TeamID: demoTeamID, ChannelID: "C01INCIDENTS", TS: tsInc2, UserID: "U01MAYA",
+			Text: "<@U01ALEX> added a regression test covering 200+ filtered messages so this can never regress. Can you give the postmortem a quick glance?",
 		},
 
 		// #engineering — code block + rich mrkdwn
 		{
-			TeamID: demoTeamID, ChannelID: "C_ENG", TS: tsEng1, UserID: "U_SAM",
+			TeamID: demoTeamID, ChannelID: "C01ENG", TS: tsEng1, UserID: "U01SAM",
 			Text: "Just switched my daily driver off Electron Slack — reclaimed *1.4 GB of RAM* immediately and local FTS5 search (`in:#deployments latency`) returns in `< 5ms`.",
 		},
 		{
-			TeamID: demoTeamID, ChannelID: "C_ENG", TS: tsEng2, UserID: "U_ELENA",
+			TeamID: demoTeamID, ChannelID: "C01ENG", TS: tsEng2, UserID: "U01ELENA",
 			Text:      "Love that MCP connects to `agent.sock` by default so agents can only read & stage drafts:\n```sh\nslack-rex mcp          # read + draft-only over agent.sock\nslack-rex triage       # P0..P3 missed message queue\n```",
 			Reactions: []store.Reaction{{Name: "sparkles", Count: 3}},
 		},
 		{
-			TeamID: demoTeamID, ChannelID: "C_ENG", TS: tsEng3, UserID: "U_MAYA",
+			TeamID: demoTeamID, ChannelID: "C01ENG", TS: tsEng3, UserID: "U01MAYA",
 			Text: "Try pressing `T` for Priority Triage, `Z` for Zen Mode, `/` for Search, or `A` for Agent Handoff!",
 		},
 
 		// @maya DM — active DM + pre-staged Agent draft!
 		{
-			TeamID: demoTeamID, ChannelID: "D_MAYA", TS: tsMaya1, UserID: "U_MAYA",
+			TeamID: demoTeamID, ChannelID: "D01MAYA", TS: tsMaya1, UserID: "U01MAYA",
 			Text: "Hey! Did you get a chance to check the Keychain isolation fix for `SLACK_REX_HOME` before we cut the release?",
 		},
 		{
-			TeamID: demoTeamID, ChannelID: "D_MAYA", TS: tsMaya2, UserID: "U_MAYA",
+			TeamID: demoTeamID, ChannelID: "D01MAYA", TS: tsMaya2, UserID: "U01MAYA",
 			Text: "Also feel free to use the agent draft I staged — just hit Enter when ready :slightly_smiling_face:",
 		},
 
 		// @sam DM, #design, #general
 		{
-			TeamID: demoTeamID, ChannelID: "D_SAM", TS: tsSam1, UserID: "U_SAM",
+			TeamID: demoTeamID, ChannelID: "D01SAM", TS: tsSam1, UserID: "U01SAM",
 			Text: "Trackpad momentum scrolling in Bubble Tea v2 feels buttery smooth in Ghostty and Rex.",
 		},
 		{
-			TeamID: demoTeamID, ChannelID: "C_DESIGN", TS: tsDes1, UserID: "U_ELENA",
+			TeamID: demoTeamID, ChannelID: "C01DESIGN", TS: tsDes1, UserID: "U01ELENA",
 			Text: "Updated the Tokyo Night palette and compact thread drawer borders — check out the contrast on attachment stripes!",
 		},
 		{
-			TeamID: demoTeamID, ChannelID: "C_GENERAL", TS: tsGen1, UserID: "U_ALEX",
+			TeamID: demoTeamID, ChannelID: "C01GENERAL", TS: tsGen1, UserID: "U01ALEX",
 			Text: "Welcome to `slack-rex --demo`! Everything here runs 100% locally offline — try sending a message, pressing `T` (Triage), `Z` (Zen), `/` (Search), `Ctrl+K` (Quick Switcher), or `,` (Settings).",
 		},
 	}
@@ -333,12 +333,12 @@ func seedDemoWorkspace(st *store.Store) error {
 	}
 
 	// Seed an unread subscribed thread so the Unreads feed & Triage show threaded replies too.
-	_ = st.IncrementUnreadThread(demoTeamID, "C_DEPLOY", tsDep3, tsDepReply2, "Verified on macOS arm64 + Linux amd64 — slack-rex update --force swapped cleanly in 1.2s", false)
+	_ = st.IncrementUnreadThread(demoTeamID, "C01DEPLOY", tsDep3, tsDepReply2, "Verified on macOS arm64 + Linux amd64 — slack-rex update --force swapped cleanly in 1.2s", false)
 
 	// Pre-stage an AI Agent draft in @maya's DM so the human-in-the-loop draft banner is immediately visible.
 	_, _ = st.UpsertDraft(store.Draft{
 		TeamID:    demoTeamID,
-		ChannelID: "D_MAYA",
+		ChannelID: "D01MAYA",
 		Text:      "Yep! Verified isolated Keychain service names per SLACK_REX_HOME + stdin writes via security -i, and all 8 CI checks are green.",
 		Source:    "agent",
 	})
