@@ -80,6 +80,16 @@ type navLocation struct {
 
 // searchJump records a search hit to highlight after its channel (and, for
 // thread replies, its thread) finishes loading.
+// messageTarget pins the message a modal acts on when it opens, because live updates can move
+// the timeline selection before the user confirms.
+type messageTarget struct {
+	teamID    string
+	channelID string
+	ts        string
+	author    string
+	preview   string
+}
+
 type searchJump struct {
 	teamID    string
 	channelID string
@@ -155,9 +165,7 @@ type (
 		err            error
 		reload         bool
 		reInbox        bool
-		restoreText    string
-		restoreEditTS  string
-		restoreFiles   []string
+		undelivered    *failedSend // set for sends: where the content goes back to on failure
 	}
 	daemonEventMsg struct {
 		ev rpc.Event
@@ -198,6 +206,7 @@ type (
 		err  error
 	}
 	clipboardImageMsg struct {
+		key  string // conversation the screenshot was pasted in
 		path string
 		err  error
 	}
@@ -319,6 +328,10 @@ type Model struct {
 	msgCacheRev          uint64
 	lastWheelTime        time.Time
 	editingTS            string
+	unsent               map[string]unsentMessage // composer content kept per conversation
+	composerLoaded       string                   // draft text last loaded into the composer
+	deleteTarget         *messageTarget           // message the open delete confirmation applies to
+	reactTarget          *messageTarget           // message the open reaction picker applies to
 	pendingFiles         []string
 
 	inlineImages    map[string]*inlineImageState
@@ -488,6 +501,7 @@ func NewModel(opts Options) *Model {
 		presenceByUser:     make(map[string]string),
 		unreadThreadByKey:  make(map[string]store.UnreadThread),
 		draftsByKey:        make(map[string]store.Draft),
+		unsent:             make(map[string]unsentMessage),
 		collapsedSections:  map[string]bool{"OLDER": true},
 		sidebarFilter:      sf,
 		acDismissedAt:      -1,
@@ -740,6 +754,58 @@ func (m *Model) selfUpdateCmd() tea.Cmd {
 	}
 }
 
+// isActiveChannel reports whether (teamID, channelID) is the conversation the composer targets.
+// An empty team matches any workspace, since callers may not know it yet.
+func (m *Model) isActiveChannel(teamID, channelID string) bool {
+	return m.activeChan != nil && m.activeChan.ID == channelID &&
+		(teamID == "" || m.activeChan.TeamID == "" || m.activeChan.TeamID == teamID)
+}
+
+// openConversation makes ch (and optionally one of its threads) the composer's destination.
+// Only explicit navigation may call this: async load results must never change the
+// destination, or a late response could redirect a message the user is typing.
+func (m *Model) openConversation(ch store.Channel, threadTS string) {
+	// Unsent text and staged files stay with the conversation they were meant for.
+	m.stashComposer()
+	m.activeChan = &ch
+	m.threadOpen = threadTS != ""
+	m.threadTS = threadTS
+	if m.threadOpen {
+		m.setFocus(focusThread)
+	} else {
+		m.setFocus(focusTimeline)
+	}
+	m.resizeComposer()
+	// Swap composer text right away so the previous conversation's text can't be sent here
+	// while history is still loading.
+	m.loadDraftIntoComposer()
+}
+
+// closeThread returns to the channel, leaving any unsent reply with the thread.
+func (m *Model) closeThread() {
+	if m.activeChan != nil {
+		m.openConversation(*m.activeChan, "")
+	} else {
+		m.threadOpen = false
+		m.threadTS = ""
+		m.setFocus(focusTimeline)
+		m.resizeComposer()
+	}
+	m.threadScroll = -1
+	m.threadManualScroll = false
+}
+
+// channelFor returns the cached channel, or a placeholder until its history loads.
+func (m *Model) channelFor(teamID, channelID, displayName string) store.Channel {
+	if ch, ok := m.channelByID[channelID]; ok && (teamID == "" || ch.TeamID == teamID) {
+		return ch
+	}
+	if displayName == "" {
+		displayName = channelID
+	}
+	return store.Channel{TeamID: teamID, ID: channelID, DisplayName: displayName}
+}
+
 func (m *Model) loadMessagesCmd(teamID, channel string, refresh bool) tea.Cmd {
 	return m.fetchMessagesCmd(teamID, channel, refresh, "")
 }
@@ -773,6 +839,10 @@ func (m *Model) fetchMessagesCmd(teamID, channel string, refresh bool, around st
 			Refresh: refresh,
 			Around:  around,
 		}, &res)
+		if err != nil {
+			// Keep the requested channel so stale failures can be told apart from current ones.
+			res.Channel = store.Channel{TeamID: teamID, ID: channel}
+		}
 		return messagesLoadedMsg{channel: res.Channel, messages: res.Messages, err: err}
 	}
 }
@@ -788,6 +858,9 @@ func (m *Model) loadThreadCmd(teamID, channel, threadTS string, refresh bool) te
 			ThreadTS: threadTS,
 			Refresh:  refresh,
 		}, &res)
+		if err != nil {
+			res.Channel = store.Channel{TeamID: teamID, ID: channel}
+		}
 		return threadLoadedMsg{channel: res.Channel, threadTS: threadTS, messages: res.Messages, err: err}
 	}
 }
@@ -892,13 +965,9 @@ func (m *Model) openUnreadThread(th store.UnreadThread) tea.Cmd {
 		m.timelineScroll = -1
 		m.timelineManualScroll = false
 	}
-	m.activeChan = &ch
-	m.threadOpen = true
-	m.threadTS = th.ThreadTS
+	m.openConversation(ch, th.ThreadTS)
 	m.threadScroll = -1
 	m.threadManualScroll = false
-	m.setFocus(focusThread)
-	m.resizeComposer()
 	markCmd := m.markThreadReadCmd(th)
 	if m.client == nil {
 		return markCmd
@@ -925,13 +994,9 @@ func (m *Model) activateSelectedSidebarRow() tea.Cmd {
 			m.timelineScroll = -1
 			m.timelineManualScroll = false
 		}
-		m.activeChan = &ch
-		m.threadOpen = false
-		m.threadTS = ""
+		m.openConversation(ch, "")
 		m.threadScroll = -1
 		m.threadManualScroll = false
-		m.setFocus(focusTimeline)
-		m.resizeComposer()
 		if m.client == nil {
 			return nil
 		}
@@ -1072,9 +1137,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.PasteMsg:
 		if files := DetectDroppedFiles(msg.Content); len(files) > 0 {
+			if m.triageMode {
+				return m, m.setError("Open the conversation (Enter) to attach files")
+			}
 			m.errLine = ""
-			m.pendingFiles = append(m.pendingFiles, files...)
-			m.setFocus(focusComposer)
+			m.attachFiles(m.activeKey(), files...)
 			m.statusLine = fmt.Sprintf("📎 Attached %d file(s) — add an optional caption and press Enter to upload", len(m.pendingFiles))
 			return m, nil
 		}
@@ -1136,11 +1203,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		activeDraftKey := ""
 		prevActiveDraft := ""
 		if m.activeChan != nil {
-			tts := ""
-			if m.threadOpen {
-				tts = m.threadTS
-			}
-			activeDraftKey = m.activeChan.TeamID + "/" + m.activeChan.ID + "/" + tts
+			activeDraftKey = m.activeKey()
 			if prev, ok := m.draftsByKey[activeDraftKey]; ok {
 				prevActiveDraft = prev.Text
 			}
@@ -1183,8 +1246,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.activeChan != nil {
 			if activeDraftKey != "" {
-				if d, ok := m.draftsByKey[activeDraftKey]; ok && d.Text != "" && d.Text != prevActiveDraft && strings.TrimSpace(m.composer.Value()) == "" && m.editingTS == "" {
-					m.composer.SetValue(d.Text)
+				if d, ok := m.draftsByKey[activeDraftKey]; ok && d.Text != "" && d.Text != prevActiveDraft && strings.TrimSpace(m.composer.Value()) == "" && m.editingTS == "" && !m.triageMode {
+					m.setComposerDraft(d.Text)
 					cmds = append(cmds, m.setStatus("✎ Agent staged draft — press i to review & Enter to send"))
 				}
 			}
@@ -1202,6 +1265,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case messagesLoadedMsg:
+		if m.activeChan != nil && !m.isActiveChannel(msg.channel.TeamID, msg.channel.ID) {
+			return m, nil // late response for a channel the user has already left
+		}
 		if msg.err != nil {
 			m.errLine = msg.err.Error()
 			m.pendingJump = nil
@@ -1209,7 +1275,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.errLine = ""
 		ch := msg.channel
-		sameChan := m.activeChan != nil && m.activeChan.ID == ch.ID
+		// Whether the timeline already shows this channel (vs. the one we just left).
+		sameChan := m.activeChan != nil && (len(m.messages) == 0 || m.messages[0].ChannelID == "" ||
+			(m.messages[0].ChannelID == ch.ID && (m.messages[0].TeamID == "" || m.messages[0].TeamID == ch.TeamID)))
 		if !sameChan && m.typingChanID != ch.ID {
 			m.typingNotice = ""
 			m.typingChanID = ""
@@ -1294,15 +1362,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case threadLoadedMsg:
+		if !m.threadOpen || m.threadTS != msg.threadTS || (m.activeChan != nil && !m.isActiveChannel(msg.channel.TeamID, msg.channel.ID)) {
+			return m, nil // late response for a thread the user has closed or left
+		}
 		if msg.err != nil {
 			m.errLine = msg.err.Error()
 			m.pendingJump = nil
 			return m, nil
 		}
-		sameThread := m.threadOpen && m.threadTS == msg.threadTS
-		wasAtBottom := !sameThread || m.threadScroll < 0
-		m.threadOpen = true
-		m.threadTS = msg.threadTS
+		wasAtBottom := m.threadScroll < 0
 		m.threadMsgs = msg.messages
 		m.msgCacheRev++
 		if len(m.threadMsgs) == 0 {
@@ -1390,23 +1458,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case actionResultMsg:
 		if msg.err != nil {
-			restored := false
-			if (msg.restoreText != "" || len(msg.restoreFiles) > 0) && strings.TrimSpace(m.composer.Value()) == "" {
-				if msg.restoreText != "" {
-					m.composer.SetValue(msg.restoreText)
-				}
-				if msg.restoreEditTS != "" {
-					m.editingTS = msg.restoreEditTS
-				}
-				if len(msg.restoreFiles) > 0 {
-					m.pendingFiles = append(m.pendingFiles, msg.restoreFiles...)
-				}
-				m.setFocus(focusComposer)
-				restored = true
-			}
 			errText := msg.err.Error()
-			if restored {
-				errText = "Send failed (message restored): " + errText
+			if msg.undelivered != nil {
+				errText = m.handleFailedSend(*msg.undelivered, msg.err)
 			}
 			return m, m.setError(errText)
 		}
@@ -1477,8 +1531,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.setError(msg.err.Error())
 		}
 		m.errLine = ""
-		m.pendingFiles = append(m.pendingFiles, msg.path)
-		m.setFocus(focusComposer)
+		if !m.attachFiles(msg.key, msg.path) {
+			return m, m.setStatus("📎 Screenshot kept with the conversation you pasted it in")
+		}
 		return m, m.setStatus(fmt.Sprintf("📎 Screenshot attached from clipboard (%s) — press Enter to upload", filepath.Base(msg.path)))
 
 	case customEmojiReadyMsg:
@@ -1581,9 +1636,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.pushNavHistory()
 						m.modal = modalNone
 						m.modalInput.Blur()
-						m.threadOpen = false
-						m.threadTS = ""
-						m.setFocus(focusTimeline)
+						m.openConversation(m.channelFor(ev.TeamID, ev.ChannelID, ""), "")
 						cmds = append(cmds, m.loadMessagesCmd(ev.TeamID, ev.ChannelID, true))
 					}
 				}
@@ -1848,12 +1901,7 @@ func (m *Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	// 4. Thread pane clicks (when open)
 	if m.threadOpen && m.threadRect.contains(mouse.X, mouse.Y) {
 		if m.threadCloseRect.contains(mouse.X, mouse.Y) && m.opts.ThreadTS == "" {
-			m.threadOpen = false
-			m.threadTS = ""
-			m.threadScroll = -1
-			m.threadManualScroll = false
-			m.setFocus(focusTimeline)
-			m.resizeComposer()
+			m.closeThread()
 			return m, nil
 		}
 		if m.cfg.CopyOnSelect {
@@ -1893,18 +1941,15 @@ func (m *Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) openThreadForMessage(sel store.Message) (tea.Model, tea.Cmd) {
-	if m.activeChan == nil {
+	if m.activeChan == nil || !m.inActiveChannel(sel) {
 		return m, nil
 	}
 	tts := sel.TS
 	if sel.ThreadTS != "" {
 		tts = sel.ThreadTS
 	}
-	m.threadOpen = true
-	m.threadTS = tts
+	m.openConversation(*m.activeChan, tts)
 	m.threadScroll = -1
-	m.setFocus(focusThread)
-	m.resizeComposer()
 	var cmds []tea.Cmd
 	cmds = append(cmds, m.loadThreadCmd(m.activeChan.TeamID, m.activeChan.ID, tts, true))
 	if th, ok := m.unreadThreadByKey[m.activeChan.TeamID+"/"+m.activeChan.ID+"/"+tts]; ok {
@@ -1970,13 +2015,9 @@ func (m *Model) handleModalClick(x, y int) (tea.Model, tea.Cmd) {
 					}
 					m.modal = modalNone
 					m.modalInput.Blur()
-					m.activeChan = &ch
+					m.openConversation(ch, "")
 					m.timelineScroll = -1
-					m.threadOpen = false
-					m.threadTS = ""
 					m.threadScroll = -1
-					m.setFocus(focusTimeline)
-					m.resizeComposer()
 					return m, m.loadMessagesCmd(ch.TeamID, ch.ID, false)
 				}
 			}
@@ -1998,10 +2039,17 @@ func (m *Model) jumpToSearchHit(hit store.Message) tea.Cmd {
 	m.pushNavHistory()
 	m.modal = modalNone
 	m.modalInput.Blur()
-	m.threadOpen = false
-	m.threadTS = ""
-	m.setFocus(focusTimeline)
 	j := newSearchJump(hit)
+	threadTS := ""
+	if j.inThread {
+		threadTS = j.parentTS
+		if m.threadTS != threadTS {
+			m.threadMsgs = nil
+			m.threadScroll = -1
+		}
+	}
+	m.openConversation(m.channelFor(hit.TeamID, hit.ChannelID, hit.ChannelName), threadTS)
+	m.setFocus(focusTimeline)
 	m.pendingJump = j
 	return m.loadMessagesAroundCmd(hit.TeamID, hit.ChannelID, j.parentTS)
 }
@@ -2037,14 +2085,11 @@ func (m *Model) confirmEmojiSelection() (tea.Model, tea.Cmd) {
 	if chosen != nil {
 		emojiName = chosen.Name
 	}
-	if emojiName != "" && m.activeChan != nil {
-		if sel := m.selectedMessage(); sel != nil {
-			ch := *m.activeChan
-			ts := sel.TS
-			return m, func() tea.Msg {
-				err := m.client.Call(m.ctx, "react", rpc.ReactParams{TeamID: ch.TeamID, Channel: ch.ID, TS: ts, Emoji: emojiName}, nil)
-				return actionResultMsg{status: "Reacted " + LookupEmoji(sanitizeTerminalText(emojiName)), statusRendered: true, err: err, reload: true}
-			}
+	if t := m.reactTarget; emojiName != "" && t != nil {
+		m.reactTarget = nil
+		return m, func() tea.Msg {
+			err := m.client.Call(m.ctx, "react", rpc.ReactParams{TeamID: t.teamID, Channel: t.channelID, TS: t.ts, Emoji: emojiName}, nil)
+			return actionResultMsg{status: "Reacted " + LookupEmoji(sanitizeTerminalText(emojiName)), statusRendered: true, err: err, reload: true}
 		}
 	}
 	return m, nil
@@ -2088,19 +2133,14 @@ func (m *Model) resizeComposer() {
 }
 
 func (m *Model) loadDraftIntoComposer() {
-	if m.activeChan == nil || m.editingTS != "" || m.focus == focusComposer {
+	// In triage mode the composer belongs to the triage reply, not to the active channel.
+	if m.activeChan == nil || m.editingTS != "" || m.focus == focusComposer || m.triageMode {
 		return
 	}
-	tts := ""
-	if m.threadOpen {
-		tts = m.threadTS
+	if m.composerHasUnsentText() || m.restoreUnsent() {
+		return // never replace what the user typed with a saved draft
 	}
-	key := m.activeChan.TeamID + "/" + m.activeChan.ID + "/" + tts
-	if d, ok := m.draftsByKey[key]; ok {
-		m.composer.SetValue(d.Text)
-	} else {
-		m.composer.SetValue("")
-	}
+	m.setComposerDraft(m.draftsByKey[m.activeKey()].Text)
 }
 
 func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -2192,10 +2232,15 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		switch key {
 		case "esc":
+			wasEditing := m.editingTS != ""
 			m.editingTS = ""
 			m.pendingFiles = nil
 			m.clearComposerAutocomplete()
 			m.setFocus(focusTimeline)
+			if wasEditing {
+				m.setComposerDraft("")
+				m.loadDraftIntoComposer()
+			}
 			return m, nil
 		case "ctrl+o", "alt+e":
 			m.clearComposerAutocomplete()
@@ -2307,12 +2352,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.threadOpen && m.opts.ThreadTS == "" {
-			m.threadOpen = false
-			m.threadTS = ""
-			m.threadScroll = -1
-			m.threadManualScroll = false
-			m.setFocus(focusTimeline)
-			m.resizeComposer()
+			m.closeThread()
 		}
 		return m, nil
 	case "b", "alt+left", "alt+[":
@@ -2508,25 +2548,10 @@ func (m *Model) handleMessageNavKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "t", "enter":
 		if m.focus == focusTimeline && m.activeChan != nil && *idx >= 0 && *idx < len(list) {
-			sel := list[*idx]
-			tts := sel.TS
-			if sel.ThreadTS != "" {
-				tts = sel.ThreadTS
-			}
-			m.threadOpen = true
-			m.threadTS = tts
-			m.threadScroll = -1
-			m.setFocus(focusThread)
-			m.resizeComposer()
-			var cmds []tea.Cmd
-			cmds = append(cmds, m.loadThreadCmd(m.activeChan.TeamID, m.activeChan.ID, tts, true))
-			if th, ok := m.unreadThreadByKey[m.activeChan.TeamID+"/"+m.activeChan.ID+"/"+tts]; ok {
-				cmds = append(cmds, m.markThreadReadCmd(th))
-			}
-			return m, tea.Batch(cmds...)
+			return m.openThreadForMessage(list[*idx])
 		}
 	case "+":
-		if m.selectedMessage() != nil {
+		if m.reactTarget = m.targetForSelected(); m.reactTarget != nil {
 			m.emojiForInsert = false
 			m.emojiIdx = 0
 			m.openModal(modalReact, "Filter emojis or use arrows to browse…")
@@ -2534,13 +2559,15 @@ func (m *Model) handleMessageNavKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "e":
 		if sel := m.selectedMessage(); sel != nil {
+			// Staged files or a half-written message must not go out with the edit.
+			m.stashComposer()
 			m.editingTS = sel.TS
-			m.composer.SetValue(sel.Text)
+			m.setComposerDraft(sel.Text)
 			m.setFocus(focusComposer)
 			m.statusLine = "Editing message " + sanitizeTerminalText(sel.TS) + " (Enter saves, Esc cancels)"
 		}
 	case "d":
-		if m.selectedMessage() != nil {
+		if m.deleteTarget = m.targetForSelected(); m.deleteTarget != nil {
 			m.modal = modalConfirmDelete
 		}
 	case "o":
@@ -2619,17 +2646,41 @@ func (m *Model) previewImageCmd(msg store.Message) tea.Cmd {
 	}
 }
 
+// inActiveChannel is false for messages still on screen from the previous channel while the
+// newly opened one loads, so actions never pair their timestamp with the wrong channel.
+func (m *Model) inActiveChannel(msg store.Message) bool {
+	return msg.ChannelID == "" || m.isActiveChannel(msg.TeamID, msg.ChannelID)
+}
+
 func (m *Model) selectedMessage() *store.Message {
 	if m.focus == focusThread {
-		if m.threadIdx >= 0 && m.threadIdx < len(m.threadMsgs) {
+		if m.threadIdx >= 0 && m.threadIdx < len(m.threadMsgs) && m.inActiveChannel(m.threadMsgs[m.threadIdx]) {
 			return &m.threadMsgs[m.threadIdx]
 		}
 		return nil
 	}
-	if m.msgIdx >= 0 && m.msgIdx < len(m.messages) {
+	if m.msgIdx >= 0 && m.msgIdx < len(m.messages) && m.inActiveChannel(m.messages[m.msgIdx]) {
 		return &m.messages[m.msgIdx]
 	}
 	return nil
+}
+
+func (m *Model) targetForSelected() *messageTarget {
+	sel := m.selectedMessage()
+	if sel == nil || m.activeChan == nil {
+		return nil
+	}
+	author := sel.AuthorName
+	if author == "" {
+		author = sel.Username
+	}
+	return &messageTarget{
+		teamID:    m.activeChan.TeamID,
+		channelID: m.activeChan.ID,
+		ts:        sel.TS,
+		author:    author,
+		preview:   sel.Text,
+	}
 }
 
 // safePreviewExts allowlists non-executable media and document extensions that are
@@ -2702,19 +2753,20 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 	}
 	rawVal := strings.TrimSpace(m.composer.Value())
 	text := m.expandComposerWireTokens(rawVal)
-	m.composerWireMap = make(map[string]string)
-	m.composerWireCounts = make(map[string]int)
 	m.clearComposerAutocomplete()
+	if text == "" && len(m.pendingFiles) == 0 {
+		return m, nil
+	}
 	ch := *m.activeChan
 	tts := ""
 	if m.threadOpen {
 		tts = m.threadTS
 	}
+	// Captured now so a failure is returned to this conversation, wherever the user is by then.
+	undelivered := failedSend{key: m.activeKey(), label: ch.DisplayName, content: m.takeComposer()}
+	undelivered.content.text = rawVal
 
-	if len(m.pendingFiles) > 0 {
-		files := append([]string(nil), m.pendingFiles...)
-		m.pendingFiles = nil
-		m.composer.SetValue("")
+	if files := undelivered.content.files; len(files) > 0 {
 		m.setFocus(focusTimeline)
 		sendingCmd := m.setStatus("Uploading…")
 		return m, tea.Batch(sendingCmd, func() tea.Msg {
@@ -2730,7 +2782,11 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 					FilePath: fp,
 					Comment:  comment,
 				}, nil); err != nil {
-					return actionResultMsg{err: err, restoreText: rawVal, restoreFiles: files[i:]}
+					undelivered.content.files = files[i:]
+					if i > 0 {
+						undelivered.content.text = "" // already posted with the first file
+					}
+					return actionResultMsg{err: err, undelivered: &undelivered}
 				}
 			}
 			label := filepath.Base(files[0])
@@ -2741,14 +2797,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		})
 	}
 
-	if text == "" {
-		return m, nil
-	}
-
-	if m.editingTS != "" {
-		editTS := m.editingTS
-		m.editingTS = ""
-		m.composer.SetValue("")
+	if editTS := undelivered.content.editTS; editTS != "" {
 		m.setFocus(focusTimeline)
 		sendingCmd := m.setStatus("Saving edit…")
 		return m, tea.Batch(sendingCmd, func() tea.Msg {
@@ -2758,12 +2807,11 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				TS:      editTS,
 				Text:    text,
 			}, nil)
-			return actionResultMsg{status: "Edited message", err: err, reload: true, restoreText: rawVal, restoreEditTS: editTS}
+			return actionResultMsg{status: "Edited message", err: err, reload: true, undelivered: &undelivered}
 		})
 	}
 
-	m.composer.SetValue("")
-	draftKey := ch.TeamID + "/" + ch.ID + "/" + tts
+	draftKey := undelivered.key
 	_, hadDraft := m.draftsByKey[draftKey]
 	if hadDraft {
 		delete(m.draftsByKey, draftKey)
@@ -2789,7 +2837,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				ThreadTS: tts,
 			}, nil)
 		}
-		return actionResultMsg{status: "Sent to " + ch.DisplayName, err: err, reload: true, reInbox: true, restoreText: rawVal}
+		return actionResultMsg{status: "Sent to " + ch.DisplayName, err: err, reload: true, reInbox: true, undelivered: &undelivered}
 	})
 }
 
@@ -2941,11 +2989,10 @@ func (m *Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case modalConfirmDelete:
 		if key == "y" || key == "enter" {
 			m.modal = modalNone
-			if sel := m.selectedMessage(); sel != nil && m.activeChan != nil {
-				ch := *m.activeChan
-				ts := sel.TS
+			if t := m.deleteTarget; t != nil {
+				m.deleteTarget = nil
 				return m, func() tea.Msg {
-					err := m.client.Call(m.ctx, "delete", rpc.DeleteParams{TeamID: ch.TeamID, Channel: ch.ID, TS: ts}, nil)
+					err := m.client.Call(m.ctx, "delete", rpc.DeleteParams{TeamID: t.teamID, Channel: t.channelID, TS: t.ts}, nil)
 					return actionResultMsg{status: "Deleted message", err: err, reload: true}
 				}
 			}
@@ -2982,11 +3029,7 @@ func (m *Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				if m.activeChan == nil || m.activeChan.ID != ch.ID {
 					m.pushNavHistory()
 				}
-				m.activeChan = &ch
-				m.threadOpen = false
-				m.threadTS = ""
-				m.setFocus(focusTimeline)
-				m.resizeComposer()
+				m.openConversation(ch, "")
 				return m, m.loadMessagesCmd(ch.TeamID, ch.ID, false)
 			}
 			return m, nil
@@ -3041,8 +3084,7 @@ func (m *Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.modal = modalNone
 			m.modalInput.Blur()
 			if files := DetectDroppedFiles(raw); len(files) > 0 {
-				m.pendingFiles = append(m.pendingFiles, files...)
-				m.setFocus(focusComposer)
+				m.attachFiles(m.activeKey(), files...)
 				m.statusLine = fmt.Sprintf("📎 Staged %d file(s) — press Enter to upload", len(m.pendingFiles))
 			} else if raw != "" {
 				m.errLine = "File not found: " + raw
@@ -3287,28 +3329,15 @@ func (m *Model) pushNavHistory() {
 }
 
 func (m *Model) navigateToLocation(loc navLocation) tea.Cmd {
-	if ch, ok := m.channelByID[loc.channelID]; ok {
-		c := ch
-		m.activeChan = &c
-	} else {
-		m.activeChan = &store.Channel{
-			TeamID:      loc.teamID,
-			ID:          loc.channelID,
-			DisplayName: loc.displayName,
-		}
+	threadTS := ""
+	if loc.threadOpen {
+		threadTS = loc.threadTS
 	}
-	m.threadOpen = loc.threadOpen
-	m.threadTS = loc.threadTS
+	m.openConversation(m.channelFor(loc.teamID, loc.channelID, loc.displayName), threadTS)
 	m.timelineScroll = -1
 	m.timelineManualScroll = false
 	m.threadScroll = -1
 	m.threadManualScroll = false
-	if loc.threadOpen {
-		m.setFocus(focusThread)
-	} else {
-		m.setFocus(focusTimeline)
-	}
-	m.resizeComposer()
 	return m.loadMessagesCmd(loc.teamID, loc.channelID, false)
 }
 
@@ -3345,9 +3374,10 @@ func (m *Model) navigateForward() tea.Cmd {
 }
 
 func (m *Model) pasteClipboardImageCmd() tea.Cmd {
+	key := m.activeKey() // the capture is slow enough for the user to switch channel meanwhile
 	return func() tea.Msg {
 		p, err := SaveClipboardImage()
-		return clipboardImageMsg{path: p, err: err}
+		return clipboardImageMsg{key: key, path: p, err: err}
 	}
 }
 
@@ -4231,7 +4261,14 @@ func (m *Model) renderModal() string {
 		content, relHits = m.renderZenModal()
 
 	case modalConfirmDelete:
-		content = "Delete selected Slack message?\n\nPress y / Enter to confirm, Esc to cancel."
+		content = "Delete this Slack message?\n\n"
+		if t := m.deleteTarget; t != nil {
+			if t.author != "" {
+				content += sanitizeTerminalText(t.author) + ": "
+			}
+			content += sanitizeTerminalText(singleLinePreviewStr(t.preview, 48)) + "\n\n"
+		}
+		content += "Press y / Enter to confirm, Esc to cancel."
 
 	case modalConfirmQuit:
 		stayBtn := m.styles.tabActive.Render(" Stay (Esc / n) ")

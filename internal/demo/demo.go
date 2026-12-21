@@ -452,7 +452,7 @@ func (s *Server) handleRPC(_ context.Context, method string, raw json.RawMessage
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := s.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := s.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -490,7 +490,7 @@ func (s *Server) handleRPC(_ context.Context, method string, raw json.RawMessage
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := s.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := s.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -511,7 +511,7 @@ func (s *Server) handleRPC(_ context.Context, method string, raw json.RawMessage
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := s.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := s.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -524,7 +524,7 @@ func (s *Server) handleRPC(_ context.Context, method string, raw json.RawMessage
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := s.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := s.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -537,7 +537,7 @@ func (s *Server) handleRPC(_ context.Context, method string, raw json.RawMessage
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := s.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := s.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -554,7 +554,7 @@ func (s *Server) handleRPC(_ context.Context, method string, raw json.RawMessage
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := s.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := s.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -567,7 +567,7 @@ func (s *Server) handleRPC(_ context.Context, method string, raw json.RawMessage
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := s.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := s.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -615,7 +615,7 @@ func (s *Server) handleRPC(_ context.Context, method string, raw json.RawMessage
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := s.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := s.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -643,7 +643,7 @@ func (s *Server) handleRPC(_ context.Context, method string, raw json.RawMessage
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := s.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := s.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -662,7 +662,7 @@ func (s *Server) handleRPC(_ context.Context, method string, raw json.RawMessage
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := s.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := s.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
