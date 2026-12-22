@@ -1010,7 +1010,8 @@ func TestAgentHandoffAndLiveDraftBack(t *testing.T) {
 		Messages: msgs,
 	})
 	for _, want := range []string{
-		"# Slack Handoff — #engineering (Thread)",
+		"# Slack Handoff (Thread)",
+		"Channel: #engineering",
 		"/usr/local/bin/slack-rex draft --team T1 --thread 1700001000.000100 C1",
 		"https://github.com/acme/repo/pull/42",
 		"<<< SELECTED MESSAGE",

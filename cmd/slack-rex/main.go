@@ -39,13 +39,23 @@ func main() {
 		fatal(err)
 	}
 
-	if len(os.Args) < 2 {
+	if len(os.Args) < 2 && !agentMode() {
 		runTUI(paths, nil)
 		return
 	}
 
-	cmd := os.Args[1]
-	args := os.Args[2:]
+	cmd, args := "help", []string(nil)
+	if len(os.Args) > 1 {
+		cmd, args = os.Args[1], os.Args[2:]
+	}
+
+	if agentMode() {
+		if !agentCommands[cmd] {
+			fatal(fmt.Errorf("%q is not available to agents (%s is set); stage a reply with `slack-rex draft` for the user to review", cmd, agentModeEnv))
+		}
+		// The daemon enforces the same limits on this socket.
+		paths.SocketPath = paths.AgentSocketPath
+	}
 
 	switch cmd {
 	case "auth":
@@ -152,6 +162,7 @@ Messaging & Triage (supports --json):
 
 AI & MCP Integration:
   mcp           Run a stdio Model Context Protocol (MCP) server for AI agents (safe draft-by-default)
+  Set SLACK_REX_AGENT=1 for an agent to limit it to reading and drafting (Agent Handoff does this).
 
 Rex Integration:
   watch         Headless OSC 7501 status bridge for a Rex pane
@@ -224,7 +235,9 @@ func runAuth(paths config.Paths, args []string) {
 				termtext.Sanitize(creds.TeamName), termtext.Sanitize(creds.TeamID),
 				termtext.Sanitize(creds.UserName), termtext.Sanitize(creds.UserID))
 		}
-		if count == 0 {
+		if count > 0 {
+			reloadDaemonAuth(paths)
+		} else {
 			fatal(fmt.Errorf("found %d token(s) in Slack app, but none passed Slack auth.test (try opening Slack once or using `slack-rex auth --curl`)", len(imp.Tokens)))
 		}
 		return
@@ -250,6 +263,11 @@ func runAuth(paths config.Paths, args []string) {
 			fatal(err)
 		}
 		fmt.Printf("Removed credentials for workspace %s\n", termtext.Sanitize(*removeTeam))
+		for _, id := range reloadDaemonAuth(paths) {
+			if id == *removeTeam {
+				fatal(fmt.Errorf("the daemon still has credentials for %s; check its credential store and restart it", id))
+			}
+		}
 		return
 	}
 
@@ -319,6 +337,7 @@ func runAuth(paths config.Paths, args []string) {
 	fmt.Printf("Authenticated workspace %s (%s) as @%s (%s)\n",
 		termtext.Sanitize(creds.TeamName), termtext.Sanitize(creds.TeamID),
 		termtext.Sanitize(creds.UserName), termtext.Sanitize(creds.UserID))
+	reloadDaemonAuth(paths)
 }
 
 func daemonFlags(onError flag.ErrorHandling) (fs *flag.FlagSet, autoUpdate *bool) {
@@ -446,6 +465,7 @@ func ensureDaemonRunning(paths config.Paths) {
 	cmd := exec.Command(bin, "daemon")
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	cmd.Env = envWithoutAgentMode(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		if logFile != nil {

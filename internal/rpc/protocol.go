@@ -207,6 +207,11 @@ type DraftDeleteParams struct {
 	ThreadTS string `json:"thread_ts,omitempty"`
 }
 
+// AuthReloadResult lists the workspaces in use after the daemon re-read saved credentials.
+type AuthReloadResult struct {
+	TeamIDs []string `json:"team_ids"`
+}
+
 // NavigateParams asks running slack-rex TUI clients to jump to a channel, thread, message, or Priority Triage.
 type NavigateParams struct {
 	TeamID    string `json:"team_id,omitempty"`

@@ -1221,26 +1221,41 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 	return out, rows.Err()
 }
 
+// ErrUserDraft is returned when an agent tries to change a draft the user wrote.
+var ErrUserDraft = errors.New("the user already has their own draft there; it was left unchanged")
+
 // UpsertDraft saves or updates a staged reply draft for a channel/thread.
+//
+// Any source other than the user's own is recorded as "agent", which is what makes the TUI show
+// its review banner. Agent drafts never replace one the user wrote: that returns ErrUserDraft.
 func (s *Store) UpsertDraft(d Draft) (Draft, error) {
 	now := time.Now().Unix()
 	if d.Source == "" {
 		d.Source = "user"
 	}
+	if d.Source != "user" {
+		d.Source = "agent"
+	}
 	if d.CreatedAt == 0 {
 		d.CreatedAt = now
 	}
 	d.UpdatedAt = now
-	_, err := s.db.Exec(`
+	res, err := s.db.Exec(`
 		INSERT INTO drafts(team_id, channel_id, thread_ts, text, source, created_at, updated_at)
 		VALUES(?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(team_id, channel_id, thread_ts) DO UPDATE SET
 			text=excluded.text,
 			source=excluded.source,
 			updated_at=excluded.updated_at
+		WHERE excluded.source = 'user' OR drafts.source <> 'user'
 	`, d.TeamID, d.ChannelID, d.ThreadTS, d.Text, d.Source, d.CreatedAt, d.UpdatedAt)
 	if err != nil {
 		return Draft{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return Draft{}, err
+	} else if n == 0 {
+		return Draft{}, ErrUserDraft
 	}
 	return s.GetDraft(d.TeamID, d.ChannelID, d.ThreadTS)
 }
@@ -1284,6 +1299,18 @@ func (s *Store) ListDrafts(teamID string) ([]Draft, error) {
 func (s *Store) DeleteDraft(teamID, channelID, threadTS string) error {
 	_, err := s.db.Exec(`DELETE FROM drafts WHERE team_id = ? AND channel_id = ? AND thread_ts = ?`, teamID, channelID, threadTS)
 	return err
+}
+
+// DeleteAgentDraft removes a draft staged by an agent, leaving the user's own drafts alone.
+func (s *Store) DeleteAgentDraft(teamID, channelID, threadTS string) error {
+	_, err := s.db.Exec(`DELETE FROM drafts WHERE team_id = ? AND channel_id = ? AND thread_ts = ? AND source <> 'user'`, teamID, channelID, threadTS)
+	if err != nil {
+		return err
+	}
+	if _, err := s.GetDraft(teamID, channelID, threadTS); err == nil {
+		return ErrUserDraft
+	}
+	return nil
 }
 
 // UpsertEmojis replaces/merges custom workspace emojis into SQLite.

@@ -1,15 +1,21 @@
 #!/bin/sh
 # slack-rex installer — downloads the latest (or requested) prebuilt binary from
-# GitHub Releases, verifies its SHA-256 checksum, and installs it atomically.
+# GitHub Releases, verifies its release signature and SHA-256 checksum, and installs it atomically.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/kvkenyon/slack-rex/main/install.sh | sh
-#   SLACK_REX_VERSION=v0.2.0 INSTALL_DIR=~/.local/bin sh install.sh
+#   SLACK_REX_VERSION=v0.6.1 INSTALL_DIR=~/.local/bin sh install.sh
+#
+# Checking the signature needs ssh-keygen (OpenSSH 8.1+) or OpenSSL 3. Releases before v0.5.0
+# are unsigned; set SLACK_REX_SKIP_SIGNATURE=1 to install one anyway.
 
 set -eu
 
 REPO="kvkenyon/slack-rex"
 BIN_NAME="slack-rex"
+# Ed25519 key that signs checksums.txt. Must match the RELEASE_PUBLIC_KEY repository variable.
+RELEASE_PUBLIC_KEY="9d4d8ad1b10b380e62f90b0eaa0aff76e99bbe1c0a56edf25b9d037799174809"
+SIGNER="slack-rex-release"
 
 say() {
   printf '%s\n' "$*"
@@ -45,6 +51,75 @@ sha256_file() {
   else
     err "sha256sum or shasum is required to verify checksums"
   fi
+}
+
+# Writes the bytes for a string of hex digits.
+hex_to_bin() {
+  octal="$(printf '%s' "$1" | awk '{
+    s = tolower($0)
+    for (i = 1; i < length(s); i += 2)
+      printf "\\%03o", (index("0123456789abcdef", substr(s, i, 1)) - 1) * 16 + index("0123456789abcdef", substr(s, i + 1, 1)) - 1
+  }')"
+  # shellcheck disable=SC2059 # the format is octal escapes built above
+  printf "$octal"
+}
+
+hex_to_base64() {
+  hex_to_bin "$1" | base64 | tr -d '\n'
+}
+
+ssh_can_verify() {
+  command -v ssh-keygen >/dev/null 2>&1 &&
+    ! ssh-keygen -Y verify 2>&1 </dev/null | grep -Eiq 'unknown option|illegal option|invalid option'
+}
+
+# Prints an OpenSSL that can verify Ed25519 (macOS's own LibreSSL cannot).
+find_openssl() {
+  for candidate in openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" pkeyutl -help 2>&1 | grep -q -- '-rawin'; then
+      printf '%s' "$candidate"
+      return
+    fi
+  done
+}
+
+# Exits unless checksums.txt in directory $2 was signed with RELEASE_PUBLIC_KEY.
+verify_signature() {
+  base_url="$1"
+  dir="$2"
+  if [ "${SLACK_REX_SKIP_SIGNATURE:-}" = "1" ]; then
+    say "WARNING: skipping release signature verification (SLACK_REX_SKIP_SIGNATURE=1)."
+    return
+  fi
+
+  if ssh_can_verify && fetch "${base_url}/checksums.txt.sshsig" "${dir}/checksums.txt.sshsig" 2>/dev/null; then
+    # SSH public key blob: length-prefixed "ssh-ed25519", then the length-prefixed key.
+    blob="$(hex_to_base64 "0000000b7373682d6564323535313900000020${RELEASE_PUBLIC_KEY}")"
+    printf '%s ssh-ed25519 %s\n' "$SIGNER" "$blob" >"${dir}/allowed_signers"
+    ssh-keygen -Y verify -f "${dir}/allowed_signers" -I "$SIGNER" -n "$SIGNER" \
+      -s "${dir}/checksums.txt.sshsig" <"${dir}/checksums.txt" >/dev/null 2>&1 ||
+      err "release signature is INVALID; not installing"
+    say "Verified release signature."
+    return
+  fi
+
+  openssl_bin="$(find_openssl)"
+  if [ -n "$openssl_bin" ] && fetch "${base_url}/checksums.txt.sig" "${dir}/checksums.txt.sig" 2>/dev/null; then
+    # The hex prefix is the fixed DER header of an Ed25519 public key.
+    {
+      printf '%s\n' '-----BEGIN PUBLIC KEY-----'
+      hex_to_base64 "302a300506032b6570032100${RELEASE_PUBLIC_KEY}"
+      printf '\n%s\n' '-----END PUBLIC KEY-----'
+    } >"${dir}/release.pem"
+    hex_to_bin "$(tr -d '[:space:]' <"${dir}/checksums.txt.sig")" >"${dir}/checksums.sig.bin"
+    "$openssl_bin" pkeyutl -verify -pubin -inkey "${dir}/release.pem" -rawin \
+      -in "${dir}/checksums.txt" -sigfile "${dir}/checksums.sig.bin" >/dev/null 2>&1 ||
+      err "release signature is INVALID; not installing"
+    say "Verified release signature."
+    return
+  fi
+
+  err "could not check the release signature. Install OpenSSL 3 (e.g. \`brew install openssl@3\`) and retry, or set SLACK_REX_SKIP_SIGNATURE=1 to rely on the checksum alone. Releases before v0.5.0 are unsigned."
 }
 
 detect_os() {
@@ -99,6 +174,7 @@ main() {
   need_cmd tar
   need_cmd awk
   need_cmd sed
+  need_cmd base64
 
   os="$(detect_os)"
   arch="$(detect_arch)"
@@ -114,6 +190,7 @@ main() {
   say "Downloading ${BIN_NAME} ${version} (${os}/${arch})..."
   fetch "${base_url}/${asset}" "${tmp_dir}/${asset}"
   fetch "${base_url}/checksums.txt" "${tmp_dir}/checksums.txt"
+  verify_signature "$base_url" "$tmp_dir"
 
   expected="$(awk -v f="$asset" '$2 == f {print $1}' "${tmp_dir}/checksums.txt" | head -n1)"
   [ -n "$expected" ] || err "checksum for ${asset} not found in checksums.txt"

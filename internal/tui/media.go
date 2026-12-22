@@ -23,6 +23,34 @@ import (
 	"github.com/kvkenyon/slack-rex/internal/store"
 )
 
+// maxImagePixels bounds decoding, since a tiny file can declare enormous dimensions.
+const maxImagePixels = 40_000_000
+
+var errImageTooLarge = errors.New("image dimensions are too large to preview")
+
+func checkImageSize(cfg image.Config) error {
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return errors.New("image has no pixels")
+	}
+	if cfg.Width > maxImagePixels/cfg.Height {
+		return fmt.Errorf("%w (%d×%d)", errImageTooLarge, cfg.Width, cfg.Height)
+	}
+	return nil
+}
+
+// decodeImage decodes untrusted image data after checking its declared dimensions.
+func decodeImage(raw []byte) (image.Image, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	if err := checkImageSize(cfg); err != nil {
+		return nil, err
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	return img, err
+}
+
 // IsImageAttachment returns true if a Slack file attachment is a viewable image.
 func IsImageAttachment(f store.FileAttachment) bool {
 	mt := strings.ToLower(f.Mimetype)
@@ -57,12 +85,15 @@ func PrepareInlineImage(path string, maxCols, maxRows int) ([]byte, int, int, er
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	if err := checkImageSize(cfg); err != nil {
+		return nil, 0, 0, err // the terminal would have to decode it, so don't pass PNGs through either
+	}
 	cols, rows := fitImageCells(cfg.Width, cfg.Height, maxCols, maxRows)
 
 	if format == "png" {
 		return raw, cols, rows, nil
 	}
-	img, _, err := image.Decode(bytes.NewReader(raw))
+	img, err := decodeImage(raw)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -115,6 +146,20 @@ func minInt(a, b int) int {
 	return b
 }
 
+// convertToPNG converts formats Go can't decode (WebP, HEIC, AVIF) using macOS's native sips.
+// Callers must check the result's dimensions. It is a variable so tests can stand in for sips.
+var convertToPNG = func(path string) ([]byte, error) {
+	if runtime.GOOS != "darwin" {
+		return nil, errors.New("image conversion is only available on macOS")
+	}
+	outPNG := path + ".converted.png"
+	defer os.Remove(outPNG)
+	if err := exec.Command("/usr/bin/sips", "-s", "format", "png", path, "--out", outPNG).Run(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(outPNG)
+}
+
 // PrepareEmojiPNG loads a custom Slack emoji image (PNG/GIF/JPEG/WebP) and returns PNG bytes
 // ready for a crisp 2x1 inline Kitty virtual placement.
 func PrepareEmojiPNG(path string) ([]byte, error) {
@@ -122,24 +167,31 @@ func PrepareEmojiPNG(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) >= 8 && string(raw[:8]) == "\x89PNG\r\n\x1a\n" {
-		return raw, nil
+	if cfg, format, err := image.DecodeConfig(bytes.NewReader(raw)); err == nil {
+		if err := checkImageSize(cfg); err != nil {
+			return nil, err
+		}
+		if format == "png" {
+			return raw, nil
+		}
 	}
-	if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
+	if img, err := decodeImage(raw); err == nil {
 		var buf bytes.Buffer
 		if err := png.Encode(&buf, img); err == nil {
 			return buf.Bytes(), nil
 		}
 	}
 	// Fallback on macOS: convert WebP / AVIF / HEIC custom emojis to PNG via native `sips`.
-	if runtime.GOOS == "darwin" {
-		outPNG := path + ".converted.png"
-		if err := exec.Command("/usr/bin/sips", "-s", "format", "png", path, "--out", outPNG).Run(); err == nil {
-			defer os.Remove(outPNG)
-			if converted, rerr := os.ReadFile(outPNG); rerr == nil && len(converted) > 0 {
-				return converted, nil
-			}
+	if converted, err := convertToPNG(path); err == nil {
+		// The original format was unreadable here, so this is the first chance to check its size.
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(converted))
+		if err == nil {
+			err = checkImageSize(cfg)
 		}
+		if err != nil {
+			return nil, err
+		}
+		return converted, nil
 	}
 	return nil, errors.New("unsupported custom emoji image format")
 }
@@ -151,21 +203,21 @@ func DecodeImageFile(path string) (image.Image, int, int, error) {
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
+	img, err := decodeImage(raw)
+	if err == nil {
 		b := img.Bounds()
 		return img, b.Dx(), b.Dy(), nil
 	}
-	if runtime.GOOS == "darwin" {
-		outPNG := path + ".decoded.png"
-		if err := exec.Command("/usr/bin/sips", "-s", "format", "png", path, "--out", outPNG).Run(); err == nil {
-			defer os.Remove(outPNG)
-			if conv, rerr := os.ReadFile(outPNG); rerr == nil {
-				if img, _, derr := image.Decode(bytes.NewReader(conv)); derr == nil {
-					b := img.Bounds()
-					return img, b.Dx(), b.Dy(), nil
-				}
-			}
+	if errors.Is(err, errImageTooLarge) {
+		return nil, 0, 0, err
+	}
+	if converted, err := convertToPNG(path); err == nil {
+		img, err := decodeImage(converted)
+		if err != nil {
+			return nil, 0, 0, err
 		}
+		b := img.Bounds()
+		return img, b.Dx(), b.Dy(), nil
 	}
 	return nil, 0, 0, errors.New("unsupported image format")
 }
