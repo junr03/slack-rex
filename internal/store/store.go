@@ -831,7 +831,87 @@ func formatMPIMDisplay(name, purpose, selfHandle string, byHandle map[string]Use
 	return strings.Join(names, ", ")
 }
 
-// ResolveChannel resolves a channel by ID, #name, @username, or display name.
+// ResolveChannelExact resolves the destination of an operation that sends or changes something.
+// Unlike ResolveChannel it never guesses: only a full ID, name, or DM handle/name matches, a
+// leading # or @ restricts the kind, and a query matching several conversations is an error.
+func (s *Store) ResolveChannelExact(teamID, query string) (Channel, error) {
+	chans, err := s.ListChannels(teamID)
+	if err != nil {
+		return Channel{}, err
+	}
+	q := strings.TrimSpace(query)
+	bare := strings.ToLower(strings.TrimLeft(q, "#@"))
+	if bare == "" {
+		return Channel{}, errors.New("channel is required")
+	}
+
+	var matches []Channel
+	for _, c := range chans {
+		if c.ID == q {
+			matches = append(matches, c)
+		}
+	}
+	if len(matches) == 0 {
+		users, err := s.ListUsers(teamID)
+		if err != nil {
+			return Channel{}, err
+		}
+		userByKey := make(map[string]User, len(users))
+		for _, u := range users {
+			userByKey[u.TeamID+"/"+u.ID] = u
+		}
+		for _, c := range chans {
+			direct := c.Kind == "dm" || c.Kind == "mpim"
+			if (q[0] == '#' && direct) || (q[0] == '@' && !direct) {
+				continue
+			}
+			names := []string{c.Name, strings.TrimLeft(c.DisplayName, "#@")}
+			if c.Kind == "dm" {
+				u := userByKey[c.TeamID+"/"+c.DMUserID]
+				names = append(names, u.Name, u.DisplayName, u.RealName)
+			}
+			for _, n := range names {
+				if strings.ToLower(n) == bare {
+					matches = append(matches, c)
+					break
+				}
+			}
+		}
+	}
+
+	describe := func(list []Channel) string {
+		const maxShown = 8
+		names := make([]string, 0, len(list))
+		for i, c := range list {
+			if i == maxShown {
+				names = append(names, "…")
+				break
+			}
+			names = append(names, fmt.Sprintf("%s (%s, team %s)", c.DisplayName, c.ID, c.TeamID))
+		}
+		return strings.Join(names, ", ")
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		var similar []Channel
+		for _, c := range chans {
+			if strings.Contains(strings.ToLower(c.DisplayName), bare) || strings.Contains(strings.ToLower(c.Name), bare) {
+				similar = append(similar, c)
+			}
+		}
+		if len(similar) > 0 {
+			return Channel{}, fmt.Errorf("no channel exactly named %q; did you mean: %s", query, describe(similar))
+		}
+		return Channel{}, fmt.Errorf("channel %q not found", query)
+	default:
+		return Channel{}, fmt.Errorf("ambiguous channel %q; pass a channel ID and team: %s", query, describe(matches))
+	}
+}
+
+// ResolveChannel resolves a channel by ID, #name, @username, or display name, falling back to a
+// unique partial match. Use it for reads only; see ResolveChannelExact for writes.
 func (s *Store) ResolveChannel(teamID, query string) (Channel, error) {
 	chans, err := s.ListChannels(teamID)
 	if err != nil {
@@ -1141,26 +1221,41 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 	return out, rows.Err()
 }
 
+// ErrUserDraft is returned when an agent tries to change a draft the user wrote.
+var ErrUserDraft = errors.New("the user already has their own draft there; it was left unchanged")
+
 // UpsertDraft saves or updates a staged reply draft for a channel/thread.
+//
+// Any source other than the user's own is recorded as "agent", which is what makes the TUI show
+// its review banner. Agent drafts never replace one the user wrote: that returns ErrUserDraft.
 func (s *Store) UpsertDraft(d Draft) (Draft, error) {
 	now := time.Now().Unix()
 	if d.Source == "" {
 		d.Source = "user"
 	}
+	if d.Source != "user" {
+		d.Source = "agent"
+	}
 	if d.CreatedAt == 0 {
 		d.CreatedAt = now
 	}
 	d.UpdatedAt = now
-	_, err := s.db.Exec(`
+	res, err := s.db.Exec(`
 		INSERT INTO drafts(team_id, channel_id, thread_ts, text, source, created_at, updated_at)
 		VALUES(?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(team_id, channel_id, thread_ts) DO UPDATE SET
 			text=excluded.text,
 			source=excluded.source,
 			updated_at=excluded.updated_at
+		WHERE excluded.source = 'user' OR drafts.source <> 'user'
 	`, d.TeamID, d.ChannelID, d.ThreadTS, d.Text, d.Source, d.CreatedAt, d.UpdatedAt)
 	if err != nil {
 		return Draft{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return Draft{}, err
+	} else if n == 0 {
+		return Draft{}, ErrUserDraft
 	}
 	return s.GetDraft(d.TeamID, d.ChannelID, d.ThreadTS)
 }
@@ -1204,6 +1299,18 @@ func (s *Store) ListDrafts(teamID string) ([]Draft, error) {
 func (s *Store) DeleteDraft(teamID, channelID, threadTS string) error {
 	_, err := s.db.Exec(`DELETE FROM drafts WHERE team_id = ? AND channel_id = ? AND thread_ts = ?`, teamID, channelID, threadTS)
 	return err
+}
+
+// DeleteAgentDraft removes a draft staged by an agent, leaving the user's own drafts alone.
+func (s *Store) DeleteAgentDraft(teamID, channelID, threadTS string) error {
+	_, err := s.db.Exec(`DELETE FROM drafts WHERE team_id = ? AND channel_id = ? AND thread_ts = ? AND source <> 'user'`, teamID, channelID, threadTS)
+	if err != nil {
+		return err
+	}
+	if _, err := s.GetDraft(teamID, channelID, threadTS); err == nil {
+		return ErrUserDraft
+	}
+	return nil
 }
 
 // UpsertEmojis replaces/merges custom workspace emojis into SQLite.

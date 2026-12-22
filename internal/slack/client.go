@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -31,6 +32,7 @@ type Client struct {
 	cookie     string
 	baseURL    string
 	httpClient *http.Client
+	fileClient *http.Client // attachment downloads, whose URLs come from message content
 
 	mu       sync.Mutex
 	lastCall time.Time
@@ -48,6 +50,7 @@ func NewClient(teamID, token, cookie string) *Client {
 		cookie:     cookie,
 		baseURL:    defaultBaseURL,
 		httpClient: &http.Client{Timeout: 25 * time.Second, Transport: tr},
+		fileClient: &http.Client{Timeout: 25 * time.Second, Transport: newPublicTransport(tr)},
 		minGap:     120 * time.Millisecond, // gentle client-side pacing
 	}
 }
@@ -63,6 +66,7 @@ func (c *Client) SetBaseURL(u string) {
 // SetHTTPClient overrides the underlying HTTP client (useful for tests/custom transports).
 func (c *Client) SetHTTPClient(hc *http.Client) {
 	c.httpClient = hc
+	c.fileClient = hc
 }
 
 // Token returns the xoxc token.
@@ -108,6 +112,22 @@ func isAuthError(code string) bool {
 	return false
 }
 
+// isRepeatable reports whether a method can safely be retried when we can't tell if Slack
+// already processed it. Repeating these would post a second message or file.
+func isRepeatable(method string) bool {
+	return method != "chat.postMessage" && method != "files.completeUploadExternal"
+}
+
+// sendErr describes a failure whose outcome is unknown. For methods that must not be repeated it
+// warns the user, unless the connection was never made and so nothing can have been delivered.
+func sendErr(method string, err error) error {
+	var op *net.OpError
+	if isRepeatable(method) || (errors.As(err, &op) && op.Op == "dial") {
+		return fmt.Errorf("slack %s: %w", method, err)
+	}
+	return fmt.Errorf("slack %s: no confirmation from Slack, so it may already have been delivered (check before resending): %w", method, err)
+}
+
 func isRetryableTransportErr(err error) bool {
 	if err == nil {
 		return false
@@ -129,6 +149,10 @@ func (c *Client) postForm(ctx context.Context, method string, params url.Values,
 		params = url.Values{}
 	}
 	endpoint := c.baseURL + method
+	if !isRepeatable(method) {
+		// These get no retry below, so don't risk them on a stale keep-alive connection.
+		c.httpClient.CloseIdleConnections()
+	}
 
 	for attempt := 0; attempt < 4; attempt++ {
 		if err := c.pace(ctx); err != nil {
@@ -144,22 +168,22 @@ func (c *Client) postForm(ctx context.Context, method string, params url.Values,
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
 			// Retry transient stale keep-alive / connection reset errors after closing idle sockets.
-			if attempt < 2 && ctx.Err() == nil && isRetryableTransportErr(err) {
+			if attempt < 2 && ctx.Err() == nil && isRepeatable(method) && isRetryableTransportErr(err) {
 				c.httpClient.CloseIdleConnections()
 				time.Sleep(time.Duration(attempt+1) * 250 * time.Millisecond)
 				continue
 			}
-			return fmt.Errorf("slack %s: %w", method, err)
+			return sendErr(method, err)
 		}
 		body, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if readErr != nil {
-			if attempt < 2 && ctx.Err() == nil && method != "chat.postMessage" {
+			if attempt < 2 && ctx.Err() == nil && isRepeatable(method) {
 				c.httpClient.CloseIdleConnections()
 				time.Sleep(time.Duration(attempt+1) * 250 * time.Millisecond)
 				continue
 			}
-			return fmt.Errorf("slack %s read: %w", method, readErr)
+			return sendErr(method, fmt.Errorf("read response: %w", readErr))
 		}
 
 		if resp.StatusCode == http.StatusTooManyRequests {
@@ -179,7 +203,7 @@ func (c *Client) postForm(ctx context.Context, method string, params url.Values,
 			}
 		}
 
-		if resp.StatusCode >= 500 && attempt < 2 && method != "chat.postMessage" {
+		if resp.StatusCode >= 500 && attempt < 2 && isRepeatable(method) {
 			t := time.NewTimer(time.Duration(attempt+1) * 500 * time.Millisecond)
 			select {
 			case <-ctx.Done():
@@ -190,6 +214,9 @@ func (c *Client) postForm(ctx context.Context, method string, params url.Values,
 			}
 		}
 
+		if resp.StatusCode >= 500 {
+			return sendErr(method, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 200)))
+		}
 		if resp.StatusCode >= 400 {
 			return fmt.Errorf("slack %s: HTTP %d: %s", method, resp.StatusCode, truncate(string(body), 200))
 		}
@@ -1237,9 +1264,9 @@ func (c *Client) UploadFile(ctx context.Context, channelID, threadTS, filePath, 
 	return urlResp.FileID, nil
 }
 
-func isSlackAuthHost(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	if err != nil {
+// isSlackAuthURL reports whether session credentials may be sent to u.
+func isSlackAuthURL(u *url.URL) bool {
+	if u.Scheme != "https" {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
@@ -1249,7 +1276,8 @@ func isSlackAuthHost(rawURL string) bool {
 const maxDownloadFileSize = 100 << 20 // 100 MiB safety cap for attachment downloads
 
 // DownloadFile downloads a Slack file or public CDN image URL to destPath.
-// Session credentials are sent only to *.slack.com hosts, and response size is capped.
+// Session credentials are sent only to *.slack.com hosts over HTTPS, and response size is capped.
+// Because message senders choose these URLs, plain HTTP and private network addresses are refused.
 func (c *Client) DownloadFile(ctx context.Context, rawURL, destPath string) error {
 	dir := filepath.Dir(destPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -1259,12 +1287,17 @@ func (c *Client) DownloadFile(ctx context.Context, rawURL, destPath string) erro
 	if err != nil {
 		return err
 	}
-	if isSlackAuthHost(rawURL) {
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("download %s: only https URLs are allowed", rawURL)
+	}
+	if isSlackAuthURL(req.URL) {
 		c.applyHeaders(req)
 	} else {
 		req.Header.Set("User-Agent", UserAgent())
 	}
-	resp, err := c.httpClient.Do(req)
+	fc := *c.fileClient
+	fc.CheckRedirect = checkDownloadRedirect
+	resp, err := fc.Do(req)
 	if err != nil {
 		return err
 	}

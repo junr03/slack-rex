@@ -68,7 +68,7 @@ func TestKittyCustomEmojiReactStatusPreservesTrustedGlyph(t *testing.T) {
 	m.msgIdx = 0
 	m.focus = focusTimeline
 	m.emojiCatalog = []EmojiEntry{{Name: "partyparrot", Glyph: "🎨", IsCustom: true}}
-	m.modal = modalReact
+	m.Update(tea.KeyPressMsg{Code: '+', Text: "+"})
 	m.modalInput.SetValue("partyparrot")
 	m.emojiIdx = 0
 	m.emojiForInsert = false

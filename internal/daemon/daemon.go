@@ -36,7 +36,13 @@ type workspaceRuntime struct {
 	stream    *slack.Stream
 	connected bool
 	authErr   string
+	ctx       context.Context // cancelled when these credentials are removed or replaced
+	cancel    context.CancelFunc
 }
+
+// retired reports whether the workspace's credentials were removed or replaced, in which case
+// late results from it must be ignored.
+func (rt *workspaceRuntime) retired() bool { return rt.ctx != nil && rt.ctx.Err() != nil }
 
 type pendingMark struct {
 	teamID    string
@@ -66,6 +72,8 @@ type Daemon struct {
 	embedCfgKey   string
 	embedNote     string
 	stopFn        context.CancelFunc
+	runCtx        context.Context // set by Run
+	credsMu       sync.Mutex      // serializes reloadCredentials
 }
 
 // New constructs a Daemon ready to Run.
@@ -98,6 +106,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	defer cancel()
 	d.mu.Lock()
 	d.stopFn = cancel
+	d.runCtx = runCtx
 	d.mu.Unlock()
 
 	if err := d.paths.EnsureDirs(); err != nil {
@@ -113,12 +122,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	_ = os.WriteFile(d.paths.PIDPath, []byte(strconv.Itoa(os.Getpid())), 0o600)
 	defer os.Remove(d.paths.PIDPath)
 
-	credsList, err := d.authStore.List()
+	teams, err := d.reloadCredentials()
 	if err != nil {
 		log.Printf("daemon: warning reading credentials: %v", err)
-	}
-	for _, creds := range credsList {
-		d.startWorkspace(runCtx, creds)
 	}
 
 	// Periodic lightweight count reconciliation every 60s in case a WS frame was missed.
@@ -185,7 +191,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}()
 	}
 
-	log.Printf("slack-rex daemon %s listening on %s (%d workspace(s))", version.Version, d.paths.SocketPath, len(credsList))
+	log.Printf("slack-rex daemon %s listening on %s (%d workspace(s))", version.Version, d.paths.SocketPath, len(teams))
 	return d.rpcServer.Serve(runCtx)
 }
 
@@ -306,14 +312,59 @@ func (d *Daemon) notifyZenComplete(cfg config.Config) {
 	})
 }
 
-func (d *Daemon) startWorkspace(ctx context.Context, creds auth.WorkspaceCredentials) {
+// reloadCredentials makes the running workspaces match the credential store and returns the
+// team IDs now in use. If the store can't be read, nothing changes.
+func (d *Daemon) reloadCredentials() ([]string, error) {
+	d.credsMu.Lock()
+	defer d.credsMu.Unlock()
+	credsList, err := d.authStore.List()
+	if err != nil {
+		return nil, err
+	}
+	want := make(map[string]auth.WorkspaceCredentials, len(credsList))
+	teams := make([]string, 0, len(credsList))
+	for _, c := range credsList {
+		want[c.TeamID] = c
+		teams = append(teams, c.TeamID)
+	}
+
+	d.mu.Lock()
+	runCtx := d.runCtx
+	for id, rt := range d.workspaces {
+		if c, ok := want[id]; ok && c.Token == rt.creds.Token && c.Cookie == rt.creds.Cookie {
+			delete(want, id) // unchanged: keep the live connection
+			continue
+		}
+		if rt.cancel != nil {
+			rt.cancel()
+		}
+		delete(d.workspaces, id)
+	}
+	d.mu.Unlock()
+	if runCtx == nil {
+		return nil, errors.New("daemon is not running yet")
+	}
+	for _, c := range want {
+		d.startWorkspace(runCtx, c)
+	}
+	return teams, nil
+}
+
+func (d *Daemon) startWorkspace(parent context.Context, creds auth.WorkspaceCredentials) {
+	ctx, cancel := context.WithCancel(parent)
 	// Standard slack.com/api/ works across workspaces; TeamURL is kept as metadata.
 	cl := slack.NewClient(creds.TeamID, creds.Token, creds.Cookie)
 	rt := &workspaceRuntime{
 		creds:  creds,
 		client: cl,
+		ctx:    ctx,
+		cancel: cancel,
 	}
-	rt.stream = slack.NewStream(cl, d.onSlackEvent, func(syncCtx context.Context) {
+	rt.stream = slack.NewStream(cl, func(ev slack.StreamEvent) {
+		if !rt.retired() {
+			d.onSlackEvent(ev)
+		}
+	}, func(syncCtx context.Context) {
 		d.syncWorkspace(syncCtx, rt)
 	})
 
@@ -338,6 +389,9 @@ func (d *Daemon) startWorkspace(ctx context.Context, creds auth.WorkspaceCredent
 
 func (d *Daemon) syncWorkspace(ctx context.Context, rt *workspaceRuntime) {
 	boot, err := rt.client.Boot(ctx)
+	if rt.retired() {
+		return
+	}
 	if err != nil {
 		if errors.Is(err, slack.ErrAuthExpired) {
 			d.setAuthError(rt.creds.TeamID, err.Error())
@@ -421,7 +475,13 @@ func (d *Daemon) syncAllCounts(ctx context.Context) {
 }
 
 func (d *Daemon) syncCounts(ctx context.Context, rt *workspaceRuntime) {
+	if rt.retired() {
+		return
+	}
 	counts, err := rt.client.ClientCounts(ctx)
+	if rt.retired() {
+		return
+	}
 	if err != nil {
 		if errors.Is(err, slack.ErrAuthExpired) {
 			d.setAuthError(rt.creds.TeamID, err.Error())
@@ -852,8 +912,23 @@ func (d *Daemon) handleAgentRPC(ctx context.Context, method string, raw json.Raw
 	if !agentAllowedMethods[method] {
 		return nil, fmt.Errorf("method %q is not permitted on the read/draft agent socket; use draft_set or enable full access explicitly", method)
 	}
-	return d.handleRPC(ctx, method, raw)
+	if method == "draft_set" {
+		// The caller's word isn't enough: everything staged over this socket is an agent draft.
+		var p rpc.DraftSetParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		p.Source = "agent"
+		var err error
+		if raw, err = json.Marshal(p); err != nil {
+			return nil, err
+		}
+	}
+	return d.handleRPC(context.WithValue(ctx, agentCallKey{}, true), method, raw)
 }
+
+// agentCallKey marks a context as serving a request from agent.sock.
+type agentCallKey struct{}
 
 func resolveAllowedSyncDir(configured, requested, action string) (string, error) {
 	configured = strings.TrimSpace(configured)
@@ -1206,7 +1281,7 @@ func (d *Daemon) handleRPC(ctx context.Context, method string, raw json.RawMessa
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := d.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := d.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -1239,7 +1314,7 @@ func (d *Daemon) handleRPC(ctx context.Context, method string, raw json.RawMessa
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := d.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := d.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -1257,7 +1332,7 @@ func (d *Daemon) handleRPC(ctx context.Context, method string, raw json.RawMessa
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := d.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := d.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -1277,7 +1352,7 @@ func (d *Daemon) handleRPC(ctx context.Context, method string, raw json.RawMessa
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := d.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := d.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -1307,7 +1382,7 @@ func (d *Daemon) handleRPC(ctx context.Context, method string, raw json.RawMessa
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := d.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := d.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -1331,7 +1406,7 @@ func (d *Daemon) handleRPC(ctx context.Context, method string, raw json.RawMessa
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := d.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := d.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -1356,7 +1431,7 @@ func (d *Daemon) handleRPC(ctx context.Context, method string, raw json.RawMessa
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := d.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := d.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -1419,7 +1494,7 @@ func (d *Daemon) handleRPC(ctx context.Context, method string, raw json.RawMessa
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := d.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := d.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -1455,7 +1530,7 @@ func (d *Daemon) handleRPC(ctx context.Context, method string, raw json.RawMessa
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := d.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := d.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
@@ -1483,16 +1558,29 @@ func (d *Daemon) handleRPC(ctx context.Context, method string, raw json.RawMessa
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		ch, err := d.store.ResolveChannel(p.TeamID, p.Channel)
+		ch, err := d.store.ResolveChannelExact(p.TeamID, p.Channel)
 		if err != nil {
 			return nil, err
 		}
-		if err := d.store.DeleteDraft(ch.TeamID, ch.ID, p.ThreadTS); err != nil {
+
+		deleteDraft := d.store.DeleteDraft
+		if ctx.Value(agentCallKey{}) != nil {
+			deleteDraft = d.store.DeleteAgentDraft
+		}
+		if err := deleteDraft(ch.TeamID, ch.ID, p.ThreadTS); err != nil {
 			return nil, err
 		}
 		d.rpcServer.Broadcast(rpc.Event{Type: "draft_changed", TeamID: ch.TeamID, ChannelID: ch.ID})
 		d.rpcServer.Broadcast(rpc.Event{Type: "inbox_changed", TeamID: ch.TeamID, ChannelID: ch.ID})
 		return map[string]bool{"ok": true}, nil
+
+	case "auth_reload":
+		teams, err := d.reloadCredentials()
+		if err != nil {
+			return nil, err
+		}
+		d.rpcServer.Broadcast(rpc.Event{Type: "inbox_changed"})
+		return rpc.AuthReloadResult{TeamIDs: teams}, nil
 
 	case "sync":
 		go d.syncAllCounts(context.Background())

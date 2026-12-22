@@ -51,7 +51,7 @@ class SlackRex < Formula
   end
 
   service do
-    run [opt_bin/"slack-rex", "daemon", "--auto-update"]
+    run [opt_bin/"slack-rex", "daemon"]
     keep_alive true
     log_path var/"log/slack-rex.log"
     error_log_path var/"log/slack-rex.log"

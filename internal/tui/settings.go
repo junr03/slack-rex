@@ -391,13 +391,9 @@ func (m *Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 				}
 				m.modal = modalNone
 				m.settingsMutedView = false
-				m.activeChan = &ch
+				m.openConversation(ch, "")
 				m.timelineScroll = -1
-				m.threadOpen = false
-				m.threadTS = ""
 				m.threadScroll = -1
-				m.setFocus(focusTimeline)
-				m.resizeComposer()
 				return m, m.loadMessagesCmd(ch.TeamID, ch.ID, false)
 			}
 			return m, nil
