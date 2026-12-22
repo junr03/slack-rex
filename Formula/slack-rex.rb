@@ -1,26 +1,26 @@
 class SlackRex < Formula
   desc "Fast, multi-workspace Slack terminal client and AI-agent bridge"
   homepage "https://github.com/kvkenyon/slack-rex"
-  version "0.6.1"
+  version "0.6.2"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/kvkenyon/slack-rex/releases/download/v0.6.1/slack-rex_v0.6.1_darwin_arm64.tar.gz"
-      sha256 "e2bac15694f8f6fae93a4a232006ca409077dd2729747551de1f18fb3766004c"
+      url "https://github.com/kvkenyon/slack-rex/releases/download/v0.6.2/slack-rex_v0.6.2_darwin_arm64.tar.gz"
+      sha256 "827a420ce74f3adf7d7533520c1df58b60472812666075ed2651d72c6c418c46"
     else
-      url "https://github.com/kvkenyon/slack-rex/releases/download/v0.6.1/slack-rex_v0.6.1_darwin_amd64.tar.gz"
-      sha256 "7656fe770b96529464af6cf8c60203bd2b96e4f5a19d3e8474ced71fdecf572d"
+      url "https://github.com/kvkenyon/slack-rex/releases/download/v0.6.2/slack-rex_v0.6.2_darwin_amd64.tar.gz"
+      sha256 "ebe2cde268319834b70dd3c11885317c77032abd72ffe5c6ece53c15882a1e95"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/kvkenyon/slack-rex/releases/download/v0.6.1/slack-rex_v0.6.1_linux_arm64.tar.gz"
-      sha256 "0c1caa6c51efcfddbce5fe985cfc0e766db836c5fc24c6050ced01f959233d61"
+      url "https://github.com/kvkenyon/slack-rex/releases/download/v0.6.2/slack-rex_v0.6.2_linux_arm64.tar.gz"
+      sha256 "f74e98b0ca61431c27b7e1e443351ba632d92e8aa86dfd760cda771405016443"
     else
-      url "https://github.com/kvkenyon/slack-rex/releases/download/v0.6.1/slack-rex_v0.6.1_linux_amd64.tar.gz"
-      sha256 "158cb14cc37f2a8ccb162f540c7855f0561458b27ab81dc582d7e56021d014a6"
+      url "https://github.com/kvkenyon/slack-rex/releases/download/v0.6.2/slack-rex_v0.6.2_linux_amd64.tar.gz"
+      sha256 "ea874c8885b59669530f6cb2ec8e96c005adb1b04254d14b07e9b10d5f9a9b72"
     end
   end
 
