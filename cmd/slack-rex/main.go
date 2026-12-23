@@ -187,6 +187,12 @@ func printJSON(v any) {
 	}
 }
 
+func desktopImportSummary(candidates, saved, failed int) string {
+	// A workspace can have several cached sessions, including expired ones.
+	return fmt.Sprintf("Desktop sessions checked: %d, workspaces saved: %d, duplicates: %d, failed checks: %d.\nIf a workspace is missing, run `slack-rex auth --curl` for that workspace.",
+		candidates, saved, candidates-saved-failed, failed)
+}
+
 func runAuth(paths config.Paths, args []string) {
 	fs := flag.NewFlagSet("auth", flag.ExitOnError)
 	tokenFlag := fs.String("token", "", "Slack xoxc-... token")
@@ -208,13 +214,17 @@ func runAuth(paths config.Paths, args []string) {
 			fatal(err)
 		}
 		saved := make(map[string]bool)
-		count := 0
+		failed := 0
 		for _, tok := range imp.Tokens {
 			cl := slack.NewClient("", tok, imp.Cookie)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			info, err := cl.AuthTest(ctx)
 			cancel()
-			if err != nil || info.TeamID == "" || saved[info.TeamID] {
+			if err != nil || info.TeamID == "" {
+				failed++
+				continue
+			}
+			if saved[info.TeamID] {
 				continue
 			}
 			saved[info.TeamID] = true
@@ -230,12 +240,12 @@ func runAuth(paths config.Paths, args []string) {
 			if err := authStore.Save(creds); err != nil {
 				fatal(err)
 			}
-			count++
 			fmt.Printf("Authenticated workspace %s (%s) as @%s (%s)\n",
 				termtext.Sanitize(creds.TeamName), termtext.Sanitize(creds.TeamID),
 				termtext.Sanitize(creds.UserName), termtext.Sanitize(creds.UserID))
 		}
-		if count > 0 {
+		fmt.Fprintln(os.Stderr, desktopImportSummary(len(imp.Tokens), len(saved), failed))
+		if len(saved) > 0 {
 			reloadDaemonAuth(paths)
 		} else {
 			fatal(fmt.Errorf("found %d token(s) in Slack app, but none passed Slack auth.test (try opening Slack once or using `slack-rex auth --curl`)", len(imp.Tokens)))

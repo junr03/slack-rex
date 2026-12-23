@@ -72,7 +72,7 @@ Launches a 100% offline mock workspace with GitHub PR & Sentry cards, an inline 
 ```sh
 slack-rex auth --desktop
 ```
-Reads your active signed-in Slack workspaces from Slack Desktop and stores the session credentials securely in macOS Keychain. You can quit Electron Slack right after.
+Imports the Slack Desktop sessions it can find and verify, then saves them in macOS Keychain. Run `slack-rex auth --list` to check which workspaces were saved. Multiple cached sessions can belong to one workspace, and some workspaces may be missing from the scan. If any are missing, use Option B once per missing workspace.
 
 **Option B — From your browser (any workspace / OS):**  
 Open `https://app.slack.com` → DevTools → Network → right-click any `/api/` request → **Copy as cURL**, then run:
